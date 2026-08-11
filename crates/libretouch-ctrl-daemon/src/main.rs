@@ -47,7 +47,6 @@ async fn main() -> Result<()> {
         amplifier_enabled = config.amplifier.enabled,
         amplifier_active_high = config.amplifier.standby_active_high,
         display_enabled = config.display.enabled,
-        display_device = %config.display.device.display(),
         api_enabled = config.api.enabled,
         api_bind = %config.api.bind,
         "configuration loaded"

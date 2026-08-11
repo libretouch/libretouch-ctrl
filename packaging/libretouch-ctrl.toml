@@ -47,7 +47,10 @@ reconnect_milliseconds = 1000
 
 [display]
 enabled = true
+# Ignored: the panel belongs to libretouch-displayd, which owns the DRM card
+# and is configured on its own command line. Kept so existing configs parse.
 device = "/dev/dri/card0"
+# Shown after the boot animation hands over, not instead of it.
 splash_seconds = 5
 reconnect_initial_milliseconds = 250
 reconnect_max_seconds = 30

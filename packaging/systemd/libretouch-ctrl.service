@@ -1,6 +1,6 @@
 [Unit]
 Description=libretouch device control daemon
-After=dbus.service systemd-udevd.service
+After=dbus.service systemd-udevd.service libretouch-displayd.service
 
 [Service]
 Type=notify
@@ -16,7 +16,9 @@ Environment=RUST_LOG=info
 Restart=on-failure
 User=libretouch-ctrl
 Group=libretouch-ctrl
-SupplementaryGroups=batahola-control input libretouch-gpio video
+# libretouch-display is what the display server's bus policy checks.
+# `video` is gone with the DRM code: the panel is reached over D-Bus now.
+SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display
 NoNewPrivileges=true
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -27,7 +29,6 @@ PrivateDevices=false
 DevicePolicy=closed
 DeviceAllow=char-input r
 DeviceAllow=char-gpiochip rw
-DeviceAllow=char-drm rw
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
