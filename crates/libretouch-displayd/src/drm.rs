@@ -73,40 +73,20 @@ impl Output {
             .read(true)
             .write(true)
             .open(path)
-            .map_err(|error| DisplayError::from_io("open DRM card", &error))?;
+            .map_err(|error| match error.kind() {
+                // No DRM card node: a device built without the OLED. Not a
+                // fault, and not something a retry will change.
+                io::ErrorKind::NotFound => {
+                    DisplayError::Absent(format!("{} does not exist", path.display()))
+                }
+                _ => DisplayError::from_io("open DRM card", &error),
+            })?;
         let card = Card(file);
         let resources = card
             .resource_handles()
             .map_err(|error| DisplayError::from_io("query DRM resources", &error))?;
-        let connector_info: Vec<_> = resources
-            .connectors()
-            .iter()
-            .map(|handle| card.get_connector(*handle, true))
-            .collect::<io::Result<_>>()
-            .map_err(|error| DisplayError::from_io("probe DRM connectors", &error))?;
-        let connected: Vec<_> = connector_info
-            .into_iter()
-            .filter(|info| info.state() == connector::State::Connected)
-            .collect();
-        // Named individually: "found 0" and "found 2" have completely
-        // different causes (panel not probed vs. an extra encoder showing up),
-        // and the count alone does not say which connectors were seen.
-        tracing::debug!(
-            total = resources.connectors().len(),
-            connected = connected.len(),
-            names = ?connected
-                .iter()
-                .map(|info| format!("{:?}-{}", info.interface(), info.interface_id()))
-                .collect::<Vec<_>>(),
-            "probed DRM connectors"
-        );
-        if connected.len() != 1 {
-            return Err(DisplayError::Unavailable(format!(
-                "expected one connected connector, found {}",
-                connected.len()
-            )));
-        }
-        let connector_info = &connected[0];
+        let connector_info = sole_connected_connector(&card, &resources, path)?;
+        let connector_info = &connector_info;
         let mode = connector_info
             .modes()
             .iter()
@@ -309,6 +289,51 @@ impl Output {
     }
 }
 
+/// The one connected connector, or why there isn't exactly one.
+///
+/// Zero and two are different problems and are reported differently. Zero is
+/// the display-less build -- or a panel whose driver has not probed yet --
+/// and is `Absent`, which the caller treats as "this device has no OLED"
+/// rather than as a fault. Two means an extra encoder turned up and picking
+/// one would be a guess.
+fn sole_connected_connector(
+    card: &Card,
+    resources: &control::ResourceHandles,
+    path: &Path,
+) -> Result<connector::Info, DisplayError> {
+    let mut connected: Vec<_> = resources
+        .connectors()
+        .iter()
+        .map(|handle| card.get_connector(*handle, true))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|error| DisplayError::from_io("probe DRM connectors", &error))?
+        .into_iter()
+        .filter(|info| info.state() == connector::State::Connected)
+        .collect();
+    // Named individually: the count alone does not say which connectors were
+    // seen, and on a board with more than one output that is the whole
+    // question.
+    tracing::debug!(
+        total = resources.connectors().len(),
+        connected = connected.len(),
+        names = ?connected
+            .iter()
+            .map(|info| format!("{:?}-{}", info.interface(), info.interface_id()))
+            .collect::<Vec<_>>(),
+        "probed DRM connectors"
+    );
+    match connected.len() {
+        0 => Err(DisplayError::Absent(format!(
+            "{} has no connected connector",
+            path.display()
+        ))),
+        1 => Ok(connected.remove(0)),
+        found => Err(DisplayError::Unavailable(format!(
+            "expected one connected connector, found {found}"
+        ))),
+    }
+}
+
 fn select_crtc(
     card: &Card,
     resources: &control::ResourceHandles,
@@ -388,6 +413,15 @@ const BYTES_PER_PIXEL: usize = 4;
 /// Why the panel could not be driven.
 #[derive(Debug, thiserror::Error)]
 pub enum DisplayError {
+    /// There is no panel on this device at all: no DRM card, or a card with
+    /// nothing connected to it.
+    ///
+    /// Distinct from `Unavailable` because one image is shared by every
+    /// libretouch device and some of them have no display. On those, this is
+    /// the normal, expected outcome and the server exits quietly rather than
+    /// restarting forever against hardware that will never appear.
+    #[error("no display on this device: {0}")]
+    Absent(String),
     /// The hardware is there but not usable right now -- worth retrying.
     #[error("display unavailable: {0}")]
     Unavailable(String),

@@ -304,8 +304,8 @@ pub fn spawn(
     coordinator: CoordinatorHandle,
 ) -> tokio::task::JoinHandle<()> {
     tracing::info!(
-        device = %config.device.display(),
         splash_seconds = config.splash_seconds,
+        reconnect_max_seconds = config.reconnect_max_seconds,
         "display worker starting"
     );
     // The panel belongs to libretouch-displayd; see displayd.rs on why this
@@ -340,9 +340,15 @@ async fn run_worker<R: Renderer>(
         renderer.render(&DisplayView::Splash, &mut surface);
         match port.show(surface.into_frame()).await {
             Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
-            Err(error) => tracing::error!(
+            // Warn, not error: on a device built without an OLED the display
+            // server exits at boot and every present fails for the life of the
+            // system.  That is a supported configuration -- one image serves
+            // display and display-less devices alike -- so it must not look
+            // like a fault in the journal.
+            Err(error) => tracing::warn!(
                 %error,
-                "splash could not be shown; the panel is unlikely to show anything later either"
+                "splash could not be shown; either the display server is still \
+                 starting or this device has no display"
             ),
         }
         tokio::time::sleep(splash).await;
@@ -350,6 +356,10 @@ async fn run_worker<R: Renderer>(
     }
 
     let mut backoff = initial_backoff;
+    // Only the first failure of a run is worth a warning.  Without this a
+    // display-less device logs one every `max_backoff` for as long as it is
+    // powered on, which buries everything else in the journal.
+    let mut failing = false;
     while receiver.changed().await.is_ok() {
         let mut pending = receiver.borrow_and_update().clone();
         while let Some(state) = pending.take() {
@@ -369,7 +379,17 @@ async fn run_worker<R: Renderer>(
             };
             let failed = result.is_err();
             if let Err(error) = &result {
-                tracing::warn!(revision, %error, backoff_ms = backoff.as_millis(), "present failed");
+                if failing {
+                    tracing::debug!(revision, %error, backoff_ms = backoff.as_millis(), "present failed");
+                } else {
+                    tracing::warn!(
+                        revision,
+                        %error,
+                        backoff_ms = backoff.as_millis(),
+                        "present failed; further failures are logged at debug until one succeeds"
+                    );
+                    failing = true;
+                }
             }
             if coordinator
                 .send(Event::DisplayPresented {
@@ -383,6 +403,10 @@ async fn run_worker<R: Renderer>(
                 return;
             }
             if !failed {
+                if failing {
+                    tracing::info!(revision, "display recovered");
+                    failing = false;
+                }
                 backoff = initial_backoff;
                 break;
             }

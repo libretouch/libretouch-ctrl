@@ -193,14 +193,18 @@ impl Default for AmplifierConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DisplayConfig {
-    pub enabled: bool,
-    /// Ignored. The DRM card belongs to libretouch-displayd, which is
-    /// configured separately; this daemon reaches the panel over D-Bus.
+    /// Whether to drive the panel at all.
     ///
-    /// Kept as a field rather than removed because the struct is
-    /// `deny_unknown_fields`, so deleting it would make every existing
-    /// /etc config fail to parse and take the daemon down with it.
-    pub device: PathBuf,
+    /// Left `true` in the shipped config even though some devices have no
+    /// display: one image serves both, and the display-less case is handled
+    /// at runtime -- libretouch-displayd exits when it finds no panel and
+    /// every present here then fails harmlessly. Turning this off is a way to
+    /// silence that, not a requirement.
+    ///
+    /// There is deliberately no DRM device path here. The card belongs to
+    /// libretouch-displayd, which is configured on its own command line; this
+    /// daemon reaches the panel over D-Bus and never opens a card.
+    pub enabled: bool,
     pub reconnect_initial_milliseconds: u64,
     pub reconnect_max_seconds: u64,
     /// How long to hold the startup splash before the first state frame.
@@ -217,7 +221,6 @@ impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            device: PathBuf::from("/dev/dri/card0"),
             reconnect_initial_milliseconds: 250,
             reconnect_max_seconds: 30,
             splash_seconds: 5,

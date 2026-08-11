@@ -125,6 +125,32 @@ client does.
 
 If the bus never arrives, the splash timeout still disables the panel.
 
+## Devices without a display
+
+One image is shared by every libretouch device, and not all of them have an
+OLED. Both halves are built to treat that as normal rather than as a fault.
+
+Starting before `basic.target` also means starting before the panel driver has
+necessarily probed, so "no panel" and "no panel *yet*" look identical at the
+instant the server runs. It therefore polls for up to
+`--wait-for-panel-seconds` (default 10) before deciding, and only then:
+
+- **Server.** A missing card node or a card with no connected connector is
+  `DisplayError::Absent`, distinct from `Unavailable`. The server logs one
+  info line and **exits 0**. The unit is `Restart=on-failure`, so it stays
+  stopped — `Restart=always` here would be a restart loop, once a second, for
+  the life of every display-less device. A card that exists but cannot be
+  driven is still a genuine failure and still restarts.
+- **Client.** `[display] enabled` stays `true` in the shipped config. Every
+  present fails with the bus name unowned, the display worker backs off to
+  `reconnect_max_seconds` and stays there. Only the first failure of a run is
+  a warning; the rest are debug, and a success logs `display recovered`. So
+  the journal costs one warning per boot, not one every 30 seconds forever.
+
+Setting `enabled = false` is a way to silence even that, not a requirement.
+Nothing else in the daemon is gated on the display: no view is on the critical
+path of any command.
+
 ## Client side
 
 `libretouch-ctrl` reaches the server through `displayd.rs`, which implements
@@ -149,6 +175,7 @@ journalctl -u libretouch-displayd -b
 | Symptom | Look at |
 |---|---|
 | Nothing on the panel at boot | `journalctl -u libretouch-displayd`; the DRM open and mode are logged at info |
+| `no display on this device; exiting` | Expected on a display-less build. On one that *has* a panel, the driver did not probe within `--wait-for-panel-seconds` |
 | Splash plays, then dark | Expected with no client. `Phase` will be `off` |
 | Splash never hands over | Client is not reaching the bus — check the `libretouch-display` group |
 | `frame is N bytes, expected 6144` | Client packed the wrong geometry; read `FrameBytes` |

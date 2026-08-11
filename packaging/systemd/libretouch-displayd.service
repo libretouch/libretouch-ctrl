@@ -17,8 +17,12 @@ Type=simple
 ExecStart=/usr/bin/libretouch-displayd
 
 # The panel must not be left lit by a crash loop, and a display server that is
-# not running means no client can draw at all.
-Restart=always
+# not running means no client can draw at all -- so a fault restarts.
+#
+# on-failure, not always: one image is shared by every libretouch device and
+# some have no OLED. There the server finds no panel, says so once and exits
+# 0, and must then stay stopped rather than restart every second forever.
+Restart=on-failure
 RestartSec=1s
 
 # Root, and deliberately so: this process is DRM master for the lifetime of
