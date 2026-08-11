@@ -1,0 +1,19 @@
+//! Pure policy model for libretouch-ctrl.
+
+#![deny(unsafe_code)]
+
+pub mod command;
+pub mod effect;
+pub mod event;
+pub mod reducer;
+pub mod state;
+
+pub use command::{Command, CommandOrigin, PresetSlot, VolumeDirection};
+pub use effect::{BataholaCommand, Effect, PersistentState};
+pub use event::{AdapterStatus, EffectError, Event};
+pub use reducer::{Policy, Reduction, reduce};
+pub use state::{
+    AmplifierState, ApiPairingSession, DegradedReason, DeviceState, DisplayState,
+    MAX_IDENTIFIER_BYTES, MAX_LABEL_BYTES, OperatingMode, OperationId, PairingCode, PlaybackMirror,
+    PlaybackStatus, PositionAnchor, Preset, Subsystem, TrackMetadata, WakeCause,
+};

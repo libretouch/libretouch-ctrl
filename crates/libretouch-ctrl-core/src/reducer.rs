@@ -1,0 +1,494 @@
+use std::time::Duration;
+
+use crate::{
+    AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, Command, CommandOrigin,
+    DegradedReason, DeviceState, Effect, Event, OperatingMode, PlaybackStatus, Subsystem,
+    VolumeDirection, WakeCause,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Policy {
+    pub idle_timeout: Duration,
+    pub volume_step: f64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            idle_timeout: Duration::from_mins(15),
+            volume_step: 0.05,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reduction {
+    pub state: DeviceState,
+    pub effects: Vec<Effect>,
+}
+
+#[must_use]
+#[allow(clippy::too_many_lines)] // The top-level match makes the complete event policy auditable.
+pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction {
+    let before = state.clone();
+    let mut effects = Vec::new();
+    match event {
+        Event::Command { command, origin } => {
+            handle_command(&mut state, command, &origin, policy, &mut effects);
+        }
+        Event::PersistentLoaded(persistent) => {
+            state.presets = persistent.presets;
+        }
+        Event::ApiPairingOpened {
+            operation,
+            code,
+            certificate_fingerprint,
+        } => {
+            if state
+                .pairing
+                .as_ref()
+                .is_some_and(|session| session.operation == operation)
+            {
+                state.pairing = Some(ApiPairingSession {
+                    operation,
+                    code,
+                    certificate_fingerprint,
+                });
+            }
+        }
+        Event::ApiPairingClosed { operation } => {
+            if state
+                .pairing
+                .as_ref()
+                .is_some_and(|session| session.operation == operation)
+            {
+                state.pairing = None;
+                if is_idle(&state) {
+                    arm_idle(&mut state, policy, &mut effects);
+                }
+            }
+        }
+        Event::PlaybackObserved(mut playback) => {
+            playback.normalize();
+            let was_idle = is_idle(&state);
+            state.playback = playback;
+
+            if matches!(state.operating_mode, OperatingMode::Starting) && state.playback.connected {
+                let operation = state.allocate_operation();
+                let standby = state.playback.suspended;
+                state.operating_mode = if standby {
+                    OperatingMode::EnteringStandby { operation }
+                } else {
+                    OperatingMode::Active
+                };
+                state.pending_amplifier = Some((operation, standby));
+                effects.push(Effect::SetAmplifierStandby { operation, standby });
+            } else {
+                reconcile_transition(&mut state, &mut effects);
+            }
+            reconcile_idle(&mut state, was_idle, policy, &mut effects);
+        }
+        Event::SourcePluginActivated => {
+            if matches!(state.operating_mode, OperatingMode::Standby) {
+                begin_wake(&mut state, WakeCause::SourcePlugin, &mut effects);
+            }
+        }
+        Event::Activity => cancel_idle(&mut state, &mut effects),
+        Event::IdleExpired { generation } => {
+            if state.idle_armed && state.idle_generation == generation && is_idle(&state) {
+                begin_standby(&mut state, &mut effects);
+            }
+        }
+        Event::AdapterStatus { subsystem, status } => {
+            let unavailable = matches!(status, AdapterStatus::Unavailable(_));
+            match status {
+                AdapterStatus::Available => {
+                    state.degraded.remove(&subsystem);
+                }
+                AdapterStatus::Unavailable(error) => {
+                    let reason = DegradedReason {
+                        code: error.code,
+                        detail: error.detail,
+                    };
+                    state.degraded.insert(subsystem, reason);
+                }
+            }
+            if subsystem == Subsystem::Amplifier && unavailable {
+                state.amplifier_output_state = AmplifierState::Unavailable;
+                refresh_amplifier_state(&mut state);
+            }
+        }
+        Event::BataholaSuspended { operation, result } => {
+            if matches!(state.operating_mode, OperatingMode::EnteringStandby { operation: current } if current == operation)
+            {
+                match result {
+                    Ok(()) => {
+                        state.suspend_command_complete = Some(operation);
+                        reconcile_transition(&mut state, &mut effects);
+                    }
+                    Err(error) => {
+                        state.operating_mode = OperatingMode::Active;
+                        set_degraded(&mut state, Subsystem::Batahola, error.code, error.detail);
+                        arm_idle(&mut state, policy, &mut effects);
+                    }
+                }
+            }
+        }
+        Event::BataholaResumed { operation, result } => {
+            if matches!(state.operating_mode, OperatingMode::LeavingStandby { operation: current, .. } if current == operation)
+            {
+                match result {
+                    Ok(()) => {
+                        state.resume_command_complete = Some(operation);
+                        reconcile_transition(&mut state, &mut effects);
+                    }
+                    Err(error) => {
+                        state.operating_mode = OperatingMode::Standby;
+                        set_degraded(&mut state, Subsystem::Batahola, error.code, error.detail);
+                        state.pending_amplifier = Some((operation, true));
+                        effects.push(Effect::SetAmplifierStandby {
+                            operation,
+                            standby: true,
+                        });
+                    }
+                }
+            }
+        }
+        Event::AmplifierSet {
+            operation,
+            standby,
+            result,
+        } => {
+            if state.pending_amplifier != Some((operation, standby)) {
+                return Reduction { state, effects };
+            }
+            state.pending_amplifier = None;
+            match result {
+                Ok(()) => {
+                    state.degraded.remove(&Subsystem::Amplifier);
+                    state.amplifier_output_state = if standby {
+                        AmplifierState::Standby
+                    } else {
+                        AmplifierState::Active
+                    };
+                    refresh_amplifier_state(&mut state);
+                    match state.operating_mode.clone() {
+                        OperatingMode::EnteringStandby { operation: current }
+                            if current == operation =>
+                        {
+                            state.operating_mode = OperatingMode::Standby;
+                        }
+                        OperatingMode::LeavingStandby {
+                            operation: current,
+                            cause,
+                        } if current == operation => {
+                            if cause == WakeCause::SourcePlugin {
+                                if !state.playback.suspended {
+                                    state.operating_mode = OperatingMode::Active;
+                                }
+                            } else {
+                                effects
+                                    .push(Effect::Batahola(BataholaCommand::Resume { operation }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(error) => {
+                    state.amplifier_output_state = AmplifierState::Unavailable;
+                    refresh_amplifier_state(&mut state);
+                    set_degraded(&mut state, Subsystem::Amplifier, error.code, error.detail);
+                    match state.operating_mode {
+                        OperatingMode::EnteringStandby { operation: current }
+                            if current == operation =>
+                        {
+                            state.operating_mode = OperatingMode::Standby;
+                        }
+                        OperatingMode::LeavingStandby {
+                            operation: current, ..
+                        } if current == operation => {
+                            state.operating_mode = OperatingMode::Standby;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Event::AmplifierFaultObserved(fault) => {
+            state.amplifier_fault_asserted = fault;
+            refresh_amplifier_state(&mut state);
+        }
+        Event::DisplayPresented {
+            revision,
+            blank,
+            result,
+        } => {
+            // A completion for an older view must not describe the current display.
+            if revision != state.revision {
+                return Reduction { state, effects };
+            }
+            match result {
+                Ok(()) => {
+                    state.display = if blank {
+                        crate::DisplayState::Blank
+                    } else {
+                        crate::DisplayState::Visible
+                    };
+                    state.degraded.remove(&Subsystem::Display);
+                }
+                Err(error) => {
+                    state.display = crate::DisplayState::Unavailable;
+                    set_degraded(&mut state, Subsystem::Display, error.code, error.detail);
+                }
+            }
+        }
+    }
+    if !externally_equal(&before, &state) {
+        state.revision = before.revision.wrapping_add(1);
+        if !effects.contains(&Effect::Render) {
+            effects.push(Effect::Render);
+        }
+    }
+    Reduction { state, effects }
+}
+
+fn handle_command(
+    state: &mut DeviceState,
+    command: Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) {
+    match command {
+        Command::SetActive(active) => set_active(state, active, wake_cause(origin), effects),
+        Command::TogglePower => {
+            let active = !matches!(
+                state.operating_mode,
+                OperatingMode::Active | OperatingMode::EnteringStandby { .. }
+            );
+            set_active(state, active, wake_cause(origin), effects);
+        }
+        Command::PlayPause => effects.push(Effect::Batahola(
+            if matches!(
+                state.playback.status,
+                PlaybackStatus::Playing | PlaybackStatus::Buffering
+            ) {
+                BataholaCommand::Pause
+            } else {
+                BataholaCommand::Play
+            },
+        )),
+        Command::Play => effects.push(Effect::Batahola(BataholaCommand::Play)),
+        Command::Pause => effects.push(Effect::Batahola(BataholaCommand::Pause)),
+        Command::Next => effects.push(Effect::Batahola(BataholaCommand::Next)),
+        Command::Previous => effects.push(Effect::Batahola(BataholaCommand::Previous)),
+        Command::SetVolume(volume) => {
+            if volume.is_finite() {
+                effects.push(Effect::Batahola(BataholaCommand::SetVolume(
+                    volume.clamp(0.0, 1.0),
+                )));
+            }
+        }
+        Command::AdjustVolume(direction) => {
+            let delta = if direction == VolumeDirection::Up {
+                policy.volume_step
+            } else {
+                -policy.volume_step
+            };
+            effects.push(Effect::Batahola(BataholaCommand::SetVolume(
+                (state.playback.volume + delta).clamp(0.0, 1.0),
+            )));
+        }
+        Command::SetMuted(muted) => {
+            effects.push(Effect::Batahola(BataholaCommand::SetMuted(muted)));
+        }
+        Command::SelectSource(source) if !source.trim().is_empty() => {
+            effects.push(Effect::Batahola(BataholaCommand::SelectSource(source)));
+        }
+        Command::SelectPreset(slot) => {
+            if let Some(preset) = state.presets[usize::from(slot.get() - 1)].as_ref() {
+                effects.push(Effect::Batahola(BataholaCommand::ActivateSourceItem {
+                    source_id: preset.source_id.clone(),
+                    item_id: preset.item_id.clone(),
+                }));
+            }
+        }
+        Command::AssignPreset { slot, preset } => {
+            if preset.is_valid() {
+                state.presets[usize::from(slot.get() - 1)] = Some(preset);
+                effects.push(Effect::Persist(crate::PersistentState {
+                    presets: state.presets.clone(),
+                }));
+            }
+        }
+        Command::ClearPreset(slot) => {
+            state.presets[usize::from(slot.get() - 1)] = None;
+            effects.push(Effect::Persist(crate::PersistentState {
+                presets: state.presets.clone(),
+            }));
+        }
+        Command::BeginApiPairing => {
+            if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
+                return;
+            }
+            let operation = state.allocate_operation();
+            state.pairing = Some(ApiPairingSession {
+                operation,
+                code: crate::PairingCode::new("000000".into()).expect("static code is valid"),
+                certificate_fingerprint: String::new(),
+            });
+            cancel_idle(state, effects);
+            effects.push(Effect::OpenApiPairing { operation });
+        }
+        Command::CancelForeground => {
+            if let Some(pairing) = state.pairing.take() {
+                effects.push(Effect::CloseApiPairing {
+                    operation: pairing.operation,
+                });
+                if is_idle(state) {
+                    arm_idle(state, policy, effects);
+                }
+            }
+        }
+        Command::SelectSource(_) => {}
+    }
+}
+
+fn wake_cause(origin: &CommandOrigin) -> WakeCause {
+    match origin {
+        CommandOrigin::Api { .. } => WakeCause::Api,
+        CommandOrigin::Keypad | CommandOrigin::Ir => WakeCause::PowerButton,
+    }
+}
+
+fn set_active(state: &mut DeviceState, active: bool, cause: WakeCause, effects: &mut Vec<Effect>) {
+    if active && matches!(state.operating_mode, OperatingMode::Standby) {
+        begin_wake(state, cause, effects);
+    } else if !active && matches!(state.operating_mode, OperatingMode::Active) {
+        begin_standby(state, effects);
+    }
+}
+
+fn begin_standby(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    let operation = state.allocate_operation();
+    state.operating_mode = OperatingMode::EnteringStandby { operation };
+    state.suspend_command_complete = None;
+    cancel_idle(state, effects);
+    if matches!(
+        state.playback.status,
+        PlaybackStatus::Playing | PlaybackStatus::Buffering
+    ) {
+        effects.push(Effect::Batahola(BataholaCommand::Pause));
+    }
+    effects.push(Effect::Batahola(BataholaCommand::Suspend { operation }));
+}
+
+fn begin_wake(state: &mut DeviceState, cause: WakeCause, effects: &mut Vec<Effect>) {
+    let operation = state.allocate_operation();
+    state.operating_mode = OperatingMode::LeavingStandby { operation, cause };
+    state.resume_command_complete = None;
+    state.pending_amplifier = Some((operation, false));
+    effects.push(Effect::SetAmplifierStandby {
+        operation,
+        standby: false,
+    });
+}
+
+fn reconcile_transition(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    match state.operating_mode.clone() {
+        OperatingMode::EnteringStandby { operation }
+            if state.suspend_command_complete == Some(operation) && state.playback.suspended =>
+        {
+            if state.pending_amplifier != Some((operation, true)) {
+                state.pending_amplifier = Some((operation, true));
+                effects.push(Effect::SetAmplifierStandby {
+                    operation,
+                    standby: true,
+                });
+            }
+        }
+        OperatingMode::LeavingStandby { operation, cause }
+            if !state.playback.suspended
+                && (cause == WakeCause::SourcePlugin
+                    || state.resume_command_complete == Some(operation)) =>
+        {
+            state.operating_mode = OperatingMode::Active;
+            state.display = crate::DisplayState::Visible;
+        }
+        _ => {}
+    }
+}
+
+fn is_idle(state: &DeviceState) -> bool {
+    matches!(state.operating_mode, OperatingMode::Active)
+        && matches!(
+            state.playback.status,
+            PlaybackStatus::Stopped | PlaybackStatus::Paused
+        )
+        && state.pairing.is_none()
+}
+
+fn reconcile_idle(
+    state: &mut DeviceState,
+    was_idle: bool,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) {
+    let idle = is_idle(state);
+    if idle && (!was_idle || !state.idle_armed) {
+        arm_idle(state, policy, effects);
+    } else if !idle && state.idle_armed {
+        cancel_idle(state, effects);
+    }
+}
+
+fn arm_idle(state: &mut DeviceState, policy: Policy, effects: &mut Vec<Effect>) {
+    state.idle_generation = state.idle_generation.wrapping_add(1);
+    state.idle_armed = true;
+    effects.push(Effect::ArmIdleTimer {
+        generation: state.idle_generation,
+        deadline: policy.idle_timeout,
+    });
+}
+
+fn cancel_idle(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    state.idle_generation = state.idle_generation.wrapping_add(1);
+    state.idle_armed = false;
+    effects.push(Effect::CancelIdleTimer {
+        generation: state.idle_generation,
+    });
+}
+
+fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
+    left.operating_mode == right.operating_mode
+        && left.playback == right.playback
+        && left.amplifier == right.amplifier
+        && left.amplifier_fault_asserted == right.amplifier_fault_asserted
+        && left.display == right.display
+        && left.presets == right.presets
+        && left.pairing == right.pairing
+        && left.degraded == right.degraded
+}
+
+fn set_degraded(
+    state: &mut DeviceState,
+    subsystem: Subsystem,
+    code: impl Into<String>,
+    detail: impl Into<String>,
+) {
+    state.degraded.insert(
+        subsystem,
+        DegradedReason {
+            code: code.into(),
+            detail: detail.into(),
+        },
+    );
+}
+
+fn refresh_amplifier_state(state: &mut DeviceState) {
+    state.amplifier = if state.amplifier_fault_asserted {
+        AmplifierState::Fault
+    } else {
+        state.amplifier_output_state
+    };
+}

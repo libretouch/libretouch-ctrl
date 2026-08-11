@@ -1,0 +1,247 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_IDENTIFIER_BYTES: usize = 512;
+pub const MAX_LABEL_BYTES: usize = 128;
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct OperationId(pub u64);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum OperatingMode {
+    Starting,
+    Active,
+    EnteringStandby {
+        operation: OperationId,
+    },
+    Standby,
+    LeavingStandby {
+        operation: OperationId,
+        cause: WakeCause,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WakeCause {
+    PowerButton,
+    Api,
+    SourcePlugin,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PlaybackStatus {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+    Buffering,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub art_url: Option<String>,
+    pub duration: Option<Duration>,
+    pub track_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackMirror {
+    pub connected: bool,
+    pub suspended: bool,
+    pub status: PlaybackStatus,
+    pub active_source: Option<String>,
+    pub available_sources: std::collections::BTreeSet<String>,
+    pub volume: f64,
+    pub muted: bool,
+    pub metadata: TrackMetadata,
+    pub position: Option<PositionAnchor>,
+}
+
+impl PlaybackMirror {
+    pub fn normalize(&mut self) {
+        self.volume = if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.active_source = self
+            .active_source
+            .take()
+            .filter(|source| !source.trim().is_empty());
+        self.available_sources
+            .retain(|source| !source.trim().is_empty());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PositionAnchor {
+    pub position: Duration,
+    /// Monotonic time since the daemon's process-local epoch.
+    pub observed_at: Duration,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AmplifierState {
+    #[default]
+    Unknown,
+    Active,
+    Standby,
+    Fault,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum DisplayState {
+    #[default]
+    Unknown,
+    Visible,
+    Blank,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub source_id: String,
+    pub item_id: String,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+}
+
+impl Preset {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        valid_bounded(&self.source_id, MAX_IDENTIFIER_BYTES)
+            && valid_bounded(&self.item_id, MAX_IDENTIFIER_BYTES)
+            && self
+                .title
+                .as_ref()
+                .is_none_or(|value| value.len() <= MAX_LABEL_BYTES)
+            && self
+                .subtitle
+                .as_ref()
+                .is_none_or(|value| value.len() <= MAX_LABEL_BYTES)
+    }
+}
+
+fn valid_bounded(value: &str, maximum: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= maximum
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum Subsystem {
+    Batahola,
+    Input,
+    Amplifier,
+    AmplifierFault,
+    Display,
+    Persistence,
+    Api,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DegradedReason {
+    pub code: String,
+    pub detail: String,
+}
+
+impl DegradedReason {
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self {
+            code: "unavailable".into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PairingCode(String);
+
+impl PairingCode {
+    #[must_use]
+    pub fn new(value: String) -> Option<Self> {
+        (value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())).then_some(Self(value))
+    }
+
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PairingCode([REDACTED])")
+    }
+}
+
+fn default_pairing_code() -> PairingCode {
+    PairingCode("000000".into())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApiPairingSession {
+    pub operation: OperationId,
+    #[serde(skip_serializing, default = "default_pairing_code")]
+    pub code: PairingCode,
+    pub certificate_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub revision: u64,
+    pub operating_mode: OperatingMode,
+    pub playback: PlaybackMirror,
+    pub amplifier: AmplifierState,
+    pub amplifier_fault_asserted: bool,
+    pub display: DisplayState,
+    pub presets: [Option<Preset>; 6],
+    pub pairing: Option<ApiPairingSession>,
+    pub degraded: BTreeMap<Subsystem, DegradedReason>,
+    pub idle_generation: u64,
+    pub idle_armed: bool,
+    pub next_operation: u64,
+    #[serde(skip)]
+    pub suspend_command_complete: Option<OperationId>,
+    #[serde(skip)]
+    pub resume_command_complete: Option<OperationId>,
+    #[serde(skip)]
+    pub pending_amplifier: Option<(OperationId, bool)>,
+    #[serde(skip)]
+    pub amplifier_output_state: AmplifierState,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            operating_mode: OperatingMode::Starting,
+            playback: PlaybackMirror::default(),
+            amplifier: AmplifierState::Unknown,
+            amplifier_fault_asserted: false,
+            display: DisplayState::Unknown,
+            presets: std::array::from_fn(|_| None),
+            pairing: None,
+            degraded: BTreeMap::new(),
+            idle_generation: 0,
+            idle_armed: false,
+            next_operation: 1,
+            suspend_command_complete: None,
+            resume_command_complete: None,
+            pending_amplifier: None,
+            amplifier_output_state: AmplifierState::Unknown,
+        }
+    }
+}
+
+impl DeviceState {
+    pub fn allocate_operation(&mut self) -> OperationId {
+        let operation = OperationId(self.next_operation);
+        self.next_operation = self.next_operation.wrapping_add(1).max(1);
+        operation
+    }
+}

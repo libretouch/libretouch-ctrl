@@ -1,0 +1,290 @@
+use std::sync::Arc;
+
+use libretouch_ctrl_core::{Command, CommandOrigin, DeviceState, Effect, Event, Policy, reduce};
+use thiserror::Error;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::ports::EffectDispatcher;
+
+#[derive(Debug)]
+struct Envelope {
+    event: Option<Event>,
+    acknowledgement: Option<oneshot::Sender<u64>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CoordinatorHandle {
+    sender: mpsc::Sender<Envelope>,
+    state: watch::Receiver<DeviceState>,
+}
+
+#[derive(Debug, Error)]
+pub enum SubmitError {
+    #[error("coordinator has stopped")]
+    Stopped,
+}
+
+impl CoordinatorHandle {
+    pub async fn send(&self, event: Event) -> Result<(), SubmitError> {
+        self.sender
+            .send(Envelope {
+                event: Some(event),
+                acknowledgement: None,
+            })
+            .await
+            .map_err(|_| SubmitError::Stopped)
+    }
+
+    pub async fn send_acknowledged(&self, event: Event) -> Result<u64, SubmitError> {
+        let (sender, receiver) = oneshot::channel();
+        self.sender
+            .send(Envelope {
+                event: Some(event),
+                acknowledgement: Some(sender),
+            })
+            .await
+            .map_err(|_| SubmitError::Stopped)?;
+        receiver.await.map_err(|_| SubmitError::Stopped)
+    }
+
+    #[allow(dead_code)] // Stage 2 input and Stage 5 HTTP adapters consume this boundary.
+    pub async fn command(
+        &self,
+        command: Command,
+        origin: CommandOrigin,
+    ) -> Result<u64, SubmitError> {
+        self.send_acknowledged(Event::Command { command, origin })
+            .await
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<DeviceState> {
+        self.state.clone()
+    }
+
+    pub async fn shutdown(self) -> Result<(), SubmitError> {
+        self.sender
+            .send(Envelope {
+                event: None,
+                acknowledgement: None,
+            })
+            .await
+            .map_err(|_| SubmitError::Stopped)
+    }
+}
+
+pub fn spawn(
+    queue_capacity: usize,
+    policy: Policy,
+    dispatcher: Arc<dyn EffectDispatcher>,
+) -> (CoordinatorHandle, tokio::task::JoinHandle<()>) {
+    assert!(
+        queue_capacity > 0,
+        "coordinator queue must be bounded and non-empty"
+    );
+    let (sender, mut receiver) = mpsc::channel::<Envelope>(queue_capacity);
+    let (state_sender, state) = watch::channel(DeviceState::default());
+    let (effect_sender, mut effect_receiver) = mpsc::channel::<Effect>(queue_capacity);
+    let (shutdown_sender, mut shutdown_receiver) = watch::channel(false);
+    let result_sender = sender.clone();
+    let state_receiver = state.clone();
+    let effect_task = tokio::spawn(async move {
+        while let Some(effect) = effect_receiver.recv().await {
+            // The state snapshot is attached by the coordinator, which remains
+            // the sole authority for render content.
+            let state = state_receiver.borrow().clone();
+            for event in dispatcher.execute(effect, state).await {
+                if *shutdown_receiver.borrow() {
+                    break;
+                }
+                let envelope = Envelope {
+                    event: Some(event),
+                    acknowledgement: None,
+                };
+                tokio::select! {
+                    result = result_sender.send(envelope) => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    changed = shutdown_receiver.changed() => {
+                        if changed.is_err() || *shutdown_receiver.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let coordinator_sender = sender.clone();
+    let task = tokio::spawn(async move {
+        let mut state = DeviceState::default();
+        while let Some(envelope) = receiver.recv().await {
+            let Some(event) = envelope.event else {
+                let _ = shutdown_sender.send(true);
+                break;
+            };
+            let reduction = reduce(state, event, policy);
+            state = reduction.state;
+            let _ = state_sender.send_if_modified(|published| {
+                if published.revision == state.revision {
+                    false
+                } else {
+                    *published = state.clone();
+                    true
+                }
+            });
+            if let Some(acknowledgement) = envelope.acknowledgement {
+                let _ = acknowledgement.send(state.revision);
+            }
+            for effect in reduction.effects {
+                match effect {
+                    Effect::ArmIdleTimer {
+                        generation,
+                        deadline,
+                    } => {
+                        let timer_sender = coordinator_sender.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(deadline).await;
+                            let _ = timer_sender
+                                .send(Envelope {
+                                    event: Some(Event::IdleExpired { generation }),
+                                    acknowledgement: None,
+                                })
+                                .await;
+                        });
+                    }
+                    Effect::CancelIdleTimer { .. } => {}
+                    effect => {
+                        if effect_sender.send(effect).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        drop(effect_sender);
+        let _ = effect_task.await;
+    });
+    (CoordinatorHandle { sender, state }, task)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use libretouch_ctrl_core::{
+        BataholaCommand, PlaybackMirror, PlaybackStatus, Preset, PresetSlot,
+    };
+
+    use super::*;
+    use crate::ports::FakePorts;
+
+    #[tokio::test]
+    async fn command_path_publishes_state_and_dispatches_ordered_effects() {
+        let ports = Arc::new(FakePorts::default());
+        let (handle, task) = spawn(
+            8,
+            Policy {
+                idle_timeout: Duration::from_mins(1),
+                volume_step: 0.05,
+            },
+            ports.clone(),
+        );
+        let mut states = handle.subscribe();
+        handle
+            .send(Event::PlaybackObserved(PlaybackMirror {
+                connected: true,
+                status: PlaybackStatus::Playing,
+                ..PlaybackMirror::default()
+            }))
+            .await
+            .unwrap();
+        states.changed().await.unwrap();
+        assert_eq!(states.borrow().revision, 1);
+
+        let revision = handle
+            .command(
+                Command::SetActive(false),
+                CommandOrigin::Api {
+                    client_id: "test".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(revision, 2);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if ports.seen.lock().unwrap().iter().any(|effect| {
+                    matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. }))
+                }) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Suspend effect was not dispatched");
+        let seen = ports.seen.lock().unwrap().clone();
+        let pause_index = seen
+            .iter()
+            .position(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Pause)))
+            .unwrap();
+        let suspend_index = seen
+            .iter()
+            .position(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. })))
+            .unwrap();
+        assert!(
+            pause_index < suspend_index,
+            "Pause must be dispatched before Suspend"
+        );
+
+        handle.shutdown().await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[derive(Debug, Default)]
+    struct SlowDispatcher {
+        completed: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl EffectDispatcher for SlowDispatcher {
+        async fn execute(&self, _effect: Effect, _state: DeviceState) -> Vec<Event> {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            self.completed.fetch_add(1, Ordering::SeqCst);
+            vec![Event::AdapterStatus {
+                subsystem: libretouch_ctrl_core::Subsystem::Api,
+                status: libretouch_ctrl_core::AdapterStatus::Available,
+            }]
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_drains_already_queued_effects() {
+        let dispatcher = Arc::new(SlowDispatcher::default());
+        let (handle, task) = spawn(8, Policy::default(), dispatcher.clone());
+        handle
+            .command(
+                Command::AssignPreset {
+                    slot: PresetSlot::new(1).unwrap(),
+                    preset: Preset {
+                        source_id: "radio".into(),
+                        item_id: "station".into(),
+                        title: None,
+                        subtitle: None,
+                    },
+                },
+                CommandOrigin::Api {
+                    client_id: "test".into(),
+                },
+            )
+            .await
+            .unwrap();
+        handle.shutdown().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(dispatcher.completed.load(Ordering::SeqCst), 2);
+    }
+}

@@ -1,0 +1,644 @@
+use std::time::Duration;
+
+use libretouch_ctrl_core::{
+    AdapterStatus, AmplifierState, BataholaCommand, Command, CommandOrigin, DegradedReason,
+    DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode, OperationId,
+    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause, reduce,
+};
+
+fn policy() -> Policy {
+    Policy {
+        idle_timeout: Duration::from_secs(30),
+        volume_step: 0.1,
+    }
+}
+
+fn active(status: PlaybackStatus) -> DeviceState {
+    DeviceState {
+        operating_mode: OperatingMode::Active,
+        playback: PlaybackMirror {
+            connected: true,
+            status,
+            volume: 0.5,
+            ..PlaybackMirror::default()
+        },
+        amplifier: AmplifierState::Active,
+        amplifier_output_state: AmplifierState::Active,
+        display: DisplayState::Visible,
+        ..DeviceState::default()
+    }
+}
+
+fn command(
+    state: DeviceState,
+    command: Command,
+    origin: CommandOrigin,
+) -> libretouch_ctrl_core::Reduction {
+    reduce(state, Event::Command { command, origin }, policy())
+}
+
+fn operation(state: &DeviceState) -> OperationId {
+    match state.operating_mode {
+        OperatingMode::EnteringStandby { operation }
+        | OperatingMode::LeavingStandby { operation, .. } => operation,
+        _ => panic!("state is not transitioning"),
+    }
+}
+
+#[test]
+fn startup_snapshot_reconciles_active_and_amplifier() {
+    let playback = PlaybackMirror {
+        connected: true,
+        status: PlaybackStatus::Stopped,
+        ..PlaybackMirror::default()
+    };
+    let result = reduce(
+        DeviceState::default(),
+        Event::PlaybackObserved(playback),
+        policy(),
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Active);
+    assert_eq!(result.state.revision, 1);
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SetAmplifierStandby { standby: false, .. }))
+    );
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ArmIdleTimer { .. }))
+    );
+}
+
+#[test]
+fn standby_waits_for_command_snapshot_then_amplifier() {
+    let result = command(
+        active(PlaybackStatus::Playing),
+        Command::SetActive(false),
+        CommandOrigin::Keypad,
+    );
+    let operation = operation(&result.state);
+    assert_eq!(
+        result.effects,
+        vec![
+            Effect::CancelIdleTimer { generation: 1 },
+            Effect::Batahola(BataholaCommand::Pause),
+            Effect::Batahola(BataholaCommand::Suspend { operation }),
+            Effect::Render,
+        ]
+    );
+
+    let result = reduce(
+        result.state,
+        Event::BataholaSuspended {
+            operation,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert!(
+        !result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SetAmplifierStandby { .. }))
+    );
+
+    let mut playback = result.state.playback.clone();
+    playback.suspended = true;
+    playback.status = PlaybackStatus::Paused;
+    let result = reduce(result.state, Event::PlaybackObserved(playback), policy());
+    assert!(result.effects.contains(&Effect::SetAmplifierStandby {
+        operation,
+        standby: true
+    }));
+
+    let result = reduce(
+        result.state,
+        Event::AmplifierSet {
+            operation,
+            standby: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+    assert_eq!(result.state.amplifier, AmplifierState::Standby);
+    assert_eq!(result.state.display, DisplayState::Visible);
+    let revision = result.state.revision;
+    let displayed = reduce(
+        result.state,
+        Event::DisplayPresented {
+            revision,
+            blank: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(displayed.state.display, DisplayState::Blank);
+}
+
+#[test]
+fn stale_display_completion_does_not_mutate_current_state() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.revision = 12;
+    let result = reduce(
+        state,
+        Event::DisplayPresented {
+            revision: 11,
+            blank: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(result.state.display, DisplayState::Visible);
+    assert!(result.effects.is_empty());
+}
+
+#[test]
+fn standby_is_idempotent_and_suspend_failure_returns_active() {
+    let first = command(
+        active(PlaybackStatus::Paused),
+        Command::SetActive(false),
+        CommandOrigin::Ir,
+    );
+    let operation = operation(&first.state);
+    let repeated = command(first.state, Command::SetActive(false), CommandOrigin::Ir);
+    assert!(repeated.effects.is_empty());
+    let failed = reduce(
+        repeated.state,
+        Event::BataholaSuspended {
+            operation,
+            result: Err(EffectError::unavailable("bus lost")),
+        },
+        policy(),
+    );
+    assert_eq!(failed.state.operating_mode, OperatingMode::Active);
+    assert!(
+        failed
+            .state
+            .degraded
+            .contains_key(&libretouch_ctrl_core::Subsystem::Batahola)
+    );
+}
+
+#[test]
+fn stale_operation_results_do_nothing() {
+    let transitioning = command(
+        active(PlaybackStatus::Paused),
+        Command::SetActive(false),
+        CommandOrigin::Keypad,
+    );
+    let before = transitioning.state.clone();
+    let stale = reduce(
+        before.clone(),
+        Event::BataholaSuspended {
+            operation: OperationId(999),
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(stale.state, before);
+    assert!(stale.effects.is_empty());
+}
+
+#[test]
+fn wake_activates_amplifier_before_resume_and_is_idempotent() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    state.amplifier = AmplifierState::Standby;
+    let result = command(state, Command::SetActive(true), CommandOrigin::Keypad);
+    let operation = operation(&result.state);
+    assert!(result.effects.contains(&Effect::SetAmplifierStandby {
+        operation,
+        standby: false
+    }));
+    assert!(
+        !result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Resume { .. })))
+    );
+
+    let result = reduce(
+        result.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert!(
+        result
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::Resume { operation }))
+    );
+    let repeated = command(
+        result.state,
+        Command::SetActive(true),
+        CommandOrigin::Keypad,
+    );
+    assert!(repeated.effects.is_empty());
+}
+
+#[test]
+fn wake_finishes_only_after_resume_and_unsuspended_observation() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    let started = command(
+        state,
+        Command::SetActive(true),
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+    let operation = operation(&started.state);
+    let amp = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    let resumed = reduce(
+        amp.state,
+        Event::BataholaResumed {
+            operation,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert!(matches!(
+        resumed.state.operating_mode,
+        OperatingMode::LeavingStandby {
+            cause: WakeCause::Api,
+            ..
+        }
+    ));
+    let mut playback = resumed.state.playback.clone();
+    playback.suspended = false;
+    let complete = reduce(resumed.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(complete.state.operating_mode, OperatingMode::Active);
+}
+
+#[test]
+fn amplifier_fault_stays_latched_across_standby_set_until_explicit_clear() {
+    let started = command(
+        active(PlaybackStatus::Paused),
+        Command::SetActive(false),
+        CommandOrigin::Keypad,
+    );
+    let operation = operation(&started.state);
+    let suspended = reduce(
+        started.state,
+        Event::BataholaSuspended {
+            operation,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    let mut playback = suspended.state.playback.clone();
+    playback.suspended = true;
+    let pending = reduce(suspended.state, Event::PlaybackObserved(playback), policy());
+    let fault = reduce(pending.state, Event::AmplifierFaultObserved(true), policy());
+    let set = reduce(
+        fault.state,
+        Event::AmplifierSet {
+            operation,
+            standby: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(set.state.operating_mode, OperatingMode::Standby);
+    assert!(set.state.amplifier_fault_asserted);
+    assert_eq!(set.state.amplifier, AmplifierState::Fault);
+
+    let cleared = reduce(set.state, Event::AmplifierFaultObserved(false), policy());
+    assert!(!cleared.state.amplifier_fault_asserted);
+    assert_eq!(cleared.state.amplifier, AmplifierState::Standby);
+}
+
+#[test]
+fn amplifier_fault_stays_latched_across_active_set_until_explicit_clear() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    state.amplifier = AmplifierState::Fault;
+    state.amplifier_fault_asserted = true;
+    let started = command(state, Command::SetActive(true), CommandOrigin::Keypad);
+    let operation = operation(&started.state);
+    let set = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(set.state.amplifier, AmplifierState::Fault);
+    assert!(set.state.amplifier_fault_asserted);
+
+    let cleared = reduce(set.state, Event::AmplifierFaultObserved(false), policy());
+    assert_eq!(cleared.state.amplifier, AmplifierState::Active);
+}
+
+#[test]
+fn amplifier_component_health_recovers_independently() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.degraded.insert(
+        Subsystem::Amplifier,
+        DegradedReason::unavailable("standby output failed"),
+    );
+    state.degraded.insert(
+        Subsystem::AmplifierFault,
+        DegradedReason::unavailable("fault monitor failed"),
+    );
+    state.amplifier = AmplifierState::Unavailable;
+
+    let monitor_recovered = reduce(
+        state,
+        Event::AdapterStatus {
+            subsystem: Subsystem::AmplifierFault,
+            status: AdapterStatus::Available,
+        },
+        policy(),
+    );
+    assert!(
+        monitor_recovered
+            .state
+            .degraded
+            .contains_key(&Subsystem::Amplifier)
+    );
+    assert!(
+        !monitor_recovered
+            .state
+            .degraded
+            .contains_key(&Subsystem::AmplifierFault)
+    );
+    assert_eq!(
+        monitor_recovered.state.amplifier,
+        AmplifierState::Unavailable
+    );
+
+    let operation = OperationId(42);
+    let mut pending = monitor_recovered.state;
+    pending.pending_amplifier = Some((operation, false));
+    pending.degraded.insert(
+        Subsystem::AmplifierFault,
+        DegradedReason::unavailable("fault monitor failed again"),
+    );
+    let output_recovered = reduce(
+        pending,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert!(
+        !output_recovered
+            .state
+            .degraded
+            .contains_key(&Subsystem::Amplifier)
+    );
+    assert!(
+        output_recovered
+            .state
+            .degraded
+            .contains_key(&Subsystem::AmplifierFault)
+    );
+    assert_eq!(output_recovered.state.amplifier, AmplifierState::Active);
+}
+
+#[test]
+fn plugin_wake_never_sends_resume_or_play() {
+    let mut state = active(PlaybackStatus::Playing);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = false;
+    state.amplifier = AmplifierState::Standby;
+    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let operation = operation(&started.state);
+    let complete = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(complete.state.operating_mode, OperatingMode::Active);
+    assert!(!complete.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Batahola(BataholaCommand::Resume { .. } | BataholaCommand::Play)
+    )));
+}
+
+#[test]
+fn amplifier_wake_failure_remains_in_standby() {
+    let mut state = active(PlaybackStatus::Paused);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    let started = command(state, Command::SetActive(true), CommandOrigin::Keypad);
+    let operation = operation(&started.state);
+    let failed = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Err(EffectError::unavailable("line missing")),
+        },
+        policy(),
+    );
+    assert_eq!(failed.state.operating_mode, OperatingMode::Standby);
+    assert!(
+        !failed
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Resume { .. })))
+    );
+}
+
+#[test]
+fn stale_idle_generation_is_ignored_and_current_generation_stands_by() {
+    let mut state = active(PlaybackStatus::Stopped);
+    state.idle_armed = true;
+    state.idle_generation = 7;
+    let stale_result = reduce(state, Event::IdleExpired { generation: 6 }, policy());
+    assert_eq!(stale_result.state.operating_mode, OperatingMode::Active);
+    assert!(stale_result.effects.is_empty());
+    let current = reduce(
+        stale_result.state,
+        Event::IdleExpired { generation: 7 },
+        policy(),
+    );
+    assert!(matches!(
+        current.state.operating_mode,
+        OperatingMode::EnteringStandby { .. }
+    ));
+}
+
+#[test]
+fn playback_activity_cancels_idle() {
+    let mut state = active(PlaybackStatus::Stopped);
+    state.idle_armed = true;
+    state.idle_generation = 2;
+    let mut playback = state.playback.clone();
+    playback.status = PlaybackStatus::Playing;
+    let result = reduce(state, Event::PlaybackObserved(playback), policy());
+    assert!(!result.state.idle_armed);
+    assert!(
+        result
+            .effects
+            .contains(&Effect::CancelIdleTimer { generation: 3 })
+    );
+}
+
+#[test]
+fn api_and_key_transport_commands_have_identical_effects() {
+    let api = command(
+        active(PlaybackStatus::Stopped),
+        Command::PlayPause,
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+    let key = command(
+        active(PlaybackStatus::Stopped),
+        Command::PlayPause,
+        CommandOrigin::Keypad,
+    );
+    assert_eq!(api.effects, key.effects);
+}
+
+#[test]
+fn volumes_are_finite_and_clamped_at_core_boundary() {
+    let absolute = command(
+        active(PlaybackStatus::Stopped),
+        Command::SetVolume(5.0),
+        CommandOrigin::Keypad,
+    );
+    assert!(
+        absolute
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::SetVolume(1.0)))
+    );
+    let invalid = command(
+        active(PlaybackStatus::Stopped),
+        Command::SetVolume(f64::NAN),
+        CommandOrigin::Keypad,
+    );
+    assert!(invalid.effects.is_empty());
+    let mut observed = PlaybackMirror {
+        connected: true,
+        volume: f64::INFINITY,
+        ..PlaybackMirror::default()
+    };
+    observed.active_source = Some(String::new());
+    let result = reduce(
+        DeviceState::default(),
+        Event::PlaybackObserved(observed),
+        policy(),
+    );
+    assert!(result.state.playback.volume.abs() < f64::EPSILON);
+    assert_eq!(result.state.playback.active_source, None);
+}
+
+#[test]
+fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
+    let preset = Preset {
+        source_id: "missing-source".into(),
+        item_id: "opaque-item".into(),
+        title: Some("Station".into()),
+        subtitle: None,
+    };
+    let slot = PresetSlot::new(1).unwrap();
+    let assigned = command(
+        active(PlaybackStatus::Stopped),
+        Command::AssignPreset {
+            slot,
+            preset: preset.clone(),
+        },
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+    assert_eq!(assigned.state.presets[0], Some(preset.clone()));
+    assert!(
+        assigned
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(_)))
+    );
+
+    let selected = command(
+        assigned.state,
+        Command::SelectPreset(slot),
+        CommandOrigin::Keypad,
+    );
+    assert!(
+        selected
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::ActivateSourceItem {
+                source_id: preset.source_id,
+                item_id: preset.item_id,
+            }))
+    );
+}
+
+#[test]
+fn network_clients_cannot_open_a_physical_pairing_window() {
+    let result = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+    assert!(result.state.pairing.is_none());
+    assert!(result.effects.is_empty());
+
+    let physical = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Keypad,
+    );
+    assert!(physical.state.pairing.is_some());
+    assert!(
+        physical
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::OpenApiPairing { .. }))
+    );
+}
+
+#[test]
+fn foreground_cancel_closes_the_exact_pairing_operation() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Keypad,
+    );
+    let operation = opened.state.pairing.as_ref().unwrap().operation;
+    let cancelled = command(
+        opened.state,
+        Command::CancelForeground,
+        CommandOrigin::Keypad,
+    );
+    assert!(cancelled.state.pairing.is_none());
+    assert!(
+        cancelled
+            .effects
+            .contains(&Effect::CloseApiPairing { operation })
+    );
+}

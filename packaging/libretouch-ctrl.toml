@@ -1,0 +1,59 @@
+[device]
+idle_timeout_seconds = 900
+volume_step = 0.05
+
+[batahola]
+bus = "system"
+command_timeout_milliseconds = 2000
+reconnect_initial_milliseconds = 250
+reconnect_max_seconds = 30
+
+[input]
+enabled = true
+scan_interval_milliseconds = 1000
+chord_threshold_milliseconds = 120
+long_press_milliseconds = 800
+
+[[input.chords]]
+keys = ["KEY_PROG1", "KEY_PROG2"]
+action = "begin_api_pairing"
+
+[[input.devices]]
+name = "keypad"
+origin = "keypad"
+required_keys = ["KEY_MODE", "KEY_VOLUMEUP"]
+
+[[input.devices]]
+name = "gpio-keys"
+origin = "keypad"
+required_keys = ["KEY_AUX"]
+
+[[input.devices]]
+name = "LibreTouch IR Remote"
+origin = "ir"
+required_keys = ["KEY_MODE", "KEY_PLAYPAUSE"]
+
+[amplifier]
+enabled = true
+standby_line = "ampstby"
+standby_active_high = true
+fault_line = "ampfault"
+fault_active_high = true
+reconnect_milliseconds = 1000
+
+[display]
+enabled = true
+device = "/dev/dri/card0"
+reconnect_initial_milliseconds = 250
+reconnect_max_seconds = 30
+
+[persistence]
+data_dir = "/var/lib/libretouch-ctrl"
+
+[api]
+enabled = false
+bind = "[::]:8443"
+subject_alt_names = ["libretouch.local"]
+pairing_window_seconds = 120
+command_timeout_milliseconds = 2000
+max_connections = 16
