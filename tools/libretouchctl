@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A small client for the libretouch-ctrl HTTPS API.
+
+Standard library only -- no requests, no pip install -- so it can be copied to
+any machine that has python3 and run as-is.
+
+The device serves a self-signed certificate it generates on first start, with
+`libretouch.local` as its only subject alternative name.  You will almost
+always reach it by IP, so ordinary verification cannot work: there is no CA to
+chain to and the name will not match.  Instead this pins the certificate the
+way the pairing flow intends -- `POST /api/v1/pair` returns the SHA-256
+fingerprint of the certificate it is being served over, and every later
+request checks the peer against that stored value.  Trust is established once,
+during pairing, and any change afterwards is an error rather than a prompt.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import ssl
+import sys
+from pathlib import Path
+from typing import Any
+
+CONFIG_PATH = Path(
+    os.environ.get("LIBRETOUCHCTL_CONFIG")
+    or Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    / "libretouchctl"
+    / "config.json"
+)
+
+DEFAULT_PORT = 8443
+TIMEOUT_SECONDS = 10
+
+
+class Failure(Exception):
+    """Anything the user should see as a one-line error rather than a traceback."""
+
+
+# --- configuration ---------------------------------------------------------
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        with CONFIG_PATH.open(encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        raise Failure(
+            f"not paired yet (no {CONFIG_PATH}). Run: libretouchctl pair --host ADDRESS --code CODE"
+        ) from None
+    except (OSError, ValueError) as error:
+        raise Failure(f"cannot read {CONFIG_PATH}: {error}") from None
+
+
+def save_config(config: dict[str, Any]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # The token is a bearer credential, so it must not be world-readable.
+    # Written via a private temporary file so it is never briefly 0644.
+    temporary = CONFIG_PATH.with_suffix(".tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    temporary.replace(CONFIG_PATH)
+
+
+# --- transport -------------------------------------------------------------
+
+
+def fingerprint_of(certificate: bytes) -> str:
+    """Uppercase hex SHA-256 of the DER certificate, matching tls.rs."""
+    return hashlib.sha256(certificate).hexdigest().upper()
+
+
+def request(
+    host: str,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    token: str | None = None,
+    expect_fingerprint: str | None = None,
+) -> tuple[int, Any, str]:
+    """Perform one request. Returns (status, decoded body, peer fingerprint)."""
+    if ":" in host and not host.startswith("["):
+        target, _, port_text = host.rpartition(":")
+        port = int(port_text)
+    else:
+        target, port = host, DEFAULT_PORT
+
+    # Verification is switched off here and replaced by the fingerprint check
+    # below.  Doing it this way -- rather than trusting the certificate as a CA
+    # -- means the check is on the exact certificate, not on anything that
+    # certificate could go on to sign.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    connection = http.client.HTTPSConnection(
+        target, port, context=context, timeout=TIMEOUT_SECONDS
+    )
+    try:
+        try:
+            connection.connect()
+        except OSError as error:
+            raise Failure(f"cannot reach {target}:{port}: {error}") from None
+
+        peer = connection.sock.getpeercert(binary_form=True)
+        seen = fingerprint_of(peer)
+        # Checked before a single byte of the request is sent, so the bearer
+        # token is never handed to a device that failed the check.
+        if expect_fingerprint is not None and seen != expect_fingerprint:
+            raise Failure(
+                "certificate fingerprint does not match the paired device.\n"
+                f"  expected {expect_fingerprint}\n"
+                f"  got      {seen}\n"
+                "If the device state directory was wiped it generated a new identity; "
+                "pair again. Otherwise this is not the device you paired with."
+            )
+
+        headers = {"Accept": "application/json"}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+
+        connection.request(method, path, body=payload, headers=headers)
+        response = connection.getresponse()
+        raw = response.read()
+    finally:
+        connection.close()
+
+    decoded: Any = None
+    if raw:
+        try:
+            decoded = json.loads(raw)
+        except ValueError:
+            decoded = raw.decode("utf-8", "replace")
+    return response.status, decoded, seen
+
+
+def call(args: argparse.Namespace, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    """An authenticated request against the paired device."""
+    config = load_config()
+    status, decoded, _ = request(
+        config["host"],
+        method,
+        path,
+        body=body,
+        token=config["token"],
+        expect_fingerprint=config["certificate_fingerprint"],
+    )
+    if status >= 400:
+        code = decoded.get("code") if isinstance(decoded, dict) else decoded
+        # The daemon's error body is deliberately just {"code": "..."}; there
+        # is no message to relay, so map the ones with a non-obvious cause.
+        hint = {
+            "authentication_required": "no token was sent",
+            "invalid_credential": "the stored token was rejected; pair again",
+            "rate_limited": "more than 120 requests in a minute",
+            "pairing_closed": "the pairing window expired or the code was already used",
+            "empty_mutation": "nothing to change",
+        }.get(code or "")
+        suffix = f" ({hint})" if hint else ""
+        raise Failure(f"HTTP {status}: {code}{suffix}")
+    return decoded
+
+
+# --- commands --------------------------------------------------------------
+
+
+def command_pair(args: argparse.Namespace) -> None:
+    name = args.name or os.uname().nodename
+    status, decoded, seen = request(
+        args.host,
+        "POST",
+        "/api/v1/pair",
+        body={"code": args.code, "name": name},
+    )
+    if status >= 400:
+        code = decoded.get("code") if isinstance(decoded, dict) else decoded
+        raise Failure(
+            f"pairing failed: HTTP {status}: {code}\n"
+            "Open a pairing window first: press thumbs-down and thumbs-up together "
+            "on the remote, then read the six-digit code from the display."
+        )
+
+    # The device reports the fingerprint of the certificate it believes it is
+    # serving. It must match what was actually presented, or something is
+    # terminating TLS in between.
+    reported = decoded["certificate_fingerprint"]
+    if reported != seen:
+        raise Failure(
+            "the device reported a different certificate than the one it served.\n"
+            f"  reported {reported}\n"
+            f"  served   {seen}\n"
+            "Something is intercepting the connection. Not saving the token."
+        )
+
+    save_config(
+        {
+            "host": args.host,
+            "client_id": decoded["client_id"],
+            "token": decoded["token"],
+            "certificate_fingerprint": reported,
+        }
+    )
+    print(f"paired as {name} (client {decoded['client_id']})")
+    print(f"config written to {CONFIG_PATH}")
+
+
+def command_state(args: argparse.Namespace) -> None:
+    print(json.dumps(call(args, "GET", "/api/v1/state"), indent=2, sort_keys=True))
+
+
+def command_power(args: argparse.Namespace) -> None:
+    result = call(args, "PUT", "/api/v1/power", {"active": args.state == "on"})
+    print(f"revision {result['revision']}")
+
+
+def command_transport(args: argparse.Namespace) -> None:
+    result = call(args, "POST", f"/api/v1/transport/{args.action}")
+    print(f"revision {result['revision']}")
+
+
+def command_volume(args: argparse.Namespace) -> None:
+    body: dict[str, Any] = {}
+    if args.level is not None:
+        body["volume"] = args.level
+    if args.mute is not None:
+        body["muted"] = args.mute
+    if not body:
+        raise Failure("give a level, --mute or --unmute")
+    result = call(args, "PUT", "/api/v1/volume", body)
+    print(f"revision {result['revision']}")
+
+
+def command_presets(args: argparse.Namespace) -> None:
+    presets = call(args, "GET", "/api/v1/presets")
+    if not isinstance(presets, list):
+        print(json.dumps(presets, indent=2, sort_keys=True))
+        return
+    for entry in presets:
+        preset = entry.get("preset")
+        if preset is None:
+            print(f"{entry['slot']}  (empty)")
+            continue
+        title = preset.get("title") or preset.get("item_id", "")
+        subtitle = preset.get("subtitle")
+        line = f"{entry['slot']}  {title}"
+        if subtitle:
+            line += f" -- {subtitle}"
+        print(f"{line}  [{entry.get('availability', '?')}]")
+
+
+def command_preset_set(args: argparse.Namespace) -> None:
+    body: dict[str, Any] = {"source_id": args.source_id, "item_id": args.item_id}
+    if args.title:
+        body["title"] = args.title
+    if args.subtitle:
+        body["subtitle"] = args.subtitle
+    result = call(args, "PUT", f"/api/v1/presets/{args.slot}", body)
+    print(f"revision {result['revision']}")
+
+
+def command_preset_activate(args: argparse.Namespace) -> None:
+    result = call(args, "POST", f"/api/v1/presets/{args.slot}/activate")
+    print(f"revision {result['revision']}")
+
+
+# --- argument parsing ------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="libretouchctl",
+        description="Control a libretouch speaker over its HTTPS API.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    pair = subparsers.add_parser("pair", help="pair with a device and store its token")
+    pair.add_argument("--host", required=True, help="address, optionally with :port (default 8443)")
+    pair.add_argument("--code", required=True, help="six-digit code shown on the display")
+    pair.add_argument("--name", help="client name to register (default: this hostname)")
+    pair.set_defaults(handler=command_pair)
+
+    state = subparsers.add_parser("state", help="print the full device state as JSON")
+    state.set_defaults(handler=command_state)
+
+    power = subparsers.add_parser("power", help="turn the device on or off")
+    power.add_argument("state", choices=["on", "off"])
+    power.set_defaults(handler=command_power)
+
+    for action in ("play", "pause", "next", "previous"):
+        transport = subparsers.add_parser(action, help=f"transport: {action}")
+        transport.set_defaults(handler=command_transport, action=action)
+
+    volume = subparsers.add_parser("volume", help="set volume and/or mute")
+    volume.add_argument("level", nargs="?", type=float, help="0.0 to 1.0")
+    mute_group = volume.add_mutually_exclusive_group()
+    mute_group.add_argument("--mute", dest="mute", action="store_true", default=None)
+    mute_group.add_argument("--unmute", dest="mute", action="store_false", default=None)
+    volume.set_defaults(handler=command_volume)
+
+    presets = subparsers.add_parser("presets", help="list preset slots")
+    presets.set_defaults(handler=command_presets)
+
+    preset = subparsers.add_parser("preset", help="assign or activate a preset")
+    preset_actions = preset.add_subparsers(dest="preset_command", required=True)
+
+    assign = preset_actions.add_parser("set", help="assign a preset slot")
+    assign.add_argument("slot", type=int)
+    assign.add_argument("--source-id", required=True)
+    assign.add_argument("--item-id", required=True)
+    assign.add_argument("--title")
+    assign.add_argument("--subtitle")
+    assign.set_defaults(handler=command_preset_set)
+
+    activate = preset_actions.add_parser("activate", help="activate a preset slot")
+    activate.add_argument("slot", type=int)
+    activate.set_defaults(handler=command_preset_activate)
+
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        args.handler(args)
+    except Failure as error:
+        print(f"libretouchctl: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
