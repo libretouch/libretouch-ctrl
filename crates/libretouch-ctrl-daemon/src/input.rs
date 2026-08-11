@@ -247,11 +247,23 @@ async fn run(config: InputConfig, coordinator: CoordinatorHandle, directory: Pat
     let (finished_sender, mut finished_receiver) = mpsc::channel::<PathBuf>(32);
     let mut open = HashSet::new();
     let mut last_available = None;
+    // The matched set as of the last scan, so a device appearing or vanishing
+    // is reported once instead of on every rescan.
+    let mut last_matched: Option<Vec<PathBuf>> = None;
     loop {
         while let Ok(path) = finished_receiver.try_recv() {
             open.remove(&path);
         }
         let matches = discover(&directory, &config.devices);
+        let mut current: Vec<_> = matches.iter().map(|found| found.path.clone()).collect();
+        current.sort();
+        if last_matched.as_ref() != Some(&current) {
+            tracing::info!(
+                devices = ?current.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                "matched input devices changed"
+            );
+            last_matched = Some(current);
+        }
         let available = !matches.is_empty();
         if last_available != Some(available) {
             let status = if available {
@@ -351,8 +363,12 @@ fn discover(directory: &Path, rules: &[InputDeviceConfig]) -> Vec<MatchedDevice>
                 return None;
             };
             match parse_origin(&rule.origin) {
+                // debug, not info: discover() re-runs every
+                // input.scan_interval_milliseconds (1 s by default), so an
+                // info! here is three lines a second forever.  The scan loop
+                // logs the matched set once, and again only when it changes.
                 Ok(origin) => {
-                    tracing::info!(device = %path.display(), name, ?origin, "input device matched");
+                    tracing::debug!(device = %path.display(), name, ?origin, "input device matched");
                     Some(MatchedDevice { path, origin })
                 }
                 Err(error) => {
