@@ -188,8 +188,9 @@ def command_pair(args: argparse.Namespace) -> None:
         code = decoded.get("code") if isinstance(decoded, dict) else decoded
         raise Failure(
             f"pairing failed: HTTP {status}: {code}\n"
-            "Open a pairing window first: press thumbs-down and thumbs-up together "
-            "on the remote, then read the six-digit code from the display."
+            "Open a pairing window first: press volume-down and volume-up together "
+            "on the speaker's keypad, then read the six-digit code from the display. "
+            "The window is open for 120 seconds."
         )
 
     # The device reports the fingerprint of the certificate it believes it is

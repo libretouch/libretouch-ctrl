@@ -7,8 +7,12 @@ Documentation=file:///usr/share/doc/libretouch/display-server.md
 # before basic.target, and specifically *without* waiting for dbus.service --
 # the server drives the panel first and connects to the bus whenever it turns
 # up, retrying until then. See service.rs.
+# No systemd-udev-settle here: it is a static unit that nothing pulls in, so
+# ordering after it did exactly nothing on the device, and it is deprecated
+# besides. Waiting for the panel is the server's own job -- see
+# --wait-for-panel-seconds.
 DefaultDependencies=no
-After=systemd-udev-settle.service modprobe@drm.service
+After=modprobe@drm.service
 Before=basic.target shutdown.target
 Conflicts=shutdown.target
 
