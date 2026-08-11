@@ -11,8 +11,12 @@ reconnect_max_seconds = 30
 [input]
 enabled = true
 scan_interval_milliseconds = 1000
-chord_threshold_milliseconds = 120
+chord_threshold_milliseconds = 400
 long_press_milliseconds = 800
+
+[[input.chords]]
+keys = ["KEY_VOLUMEUP", "KEY_VOLUMEDOWN"]
+action = "begin_api_pairing"
 
 [[input.chords]]
 keys = ["KEY_PROG1", "KEY_PROG2"]
@@ -44,6 +48,7 @@ reconnect_milliseconds = 1000
 [display]
 enabled = true
 device = "/dev/dri/card0"
+splash_seconds = 5
 reconnect_initial_milliseconds = 250
 reconnect_max_seconds = 30
 

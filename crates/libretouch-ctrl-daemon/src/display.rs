@@ -31,6 +31,11 @@ const MAX_TEXT_COLUMNS: usize = 20;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DisplayView {
+    /// Shown once at startup, for `display.splash_seconds`, before any state
+    /// is rendered.  Not reachable from `DeviceState` -- it is deliberately
+    /// outside the state machine so it appears even when the device boots
+    /// straight into standby and every state-driven view would be blank.
+    Splash,
     Starting,
     Active {
         source: String,
@@ -185,6 +190,15 @@ impl Renderer for BasicRenderer {
 
 fn view_lines(view: &DisplayView) -> Vec<String> {
     match view {
+        // The version is here because this frame is the one thing guaranteed
+        // to be drawn: if you can read it, the SPI panel, DRM device, mode
+        // set and renderer all work, and you know which build is running
+        // without shell access.
+        DisplayView::Splash => vec![
+            "libretouch".into(),
+            String::new(),
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+        ],
         DisplayView::Starting => vec!["libretouch".into(), "Starting...".into()],
         DisplayView::Standby => Vec::new(),
         DisplayView::Pairing { code, fingerprint } => std::iter::once("PAIR DEVICE".into())
@@ -311,6 +325,11 @@ pub fn spawn(
     receiver: watch::Receiver<Option<DeviceState>>,
     coordinator: CoordinatorHandle,
 ) -> tokio::task::JoinHandle<()> {
+    tracing::info!(
+        device = %config.device.display(),
+        splash_seconds = config.splash_seconds,
+        "display worker starting"
+    );
     let port: Box<dyn DisplayPort> = Box::new(DrmDisplay::new(config.device));
     tokio::spawn(run_worker(
         port,
@@ -319,6 +338,7 @@ pub fn spawn(
         coordinator,
         Duration::from_millis(config.reconnect_initial_milliseconds),
         Duration::from_secs(config.reconnect_max_seconds),
+        Duration::from_secs(config.splash_seconds),
     ))
 }
 
@@ -329,7 +349,26 @@ async fn run_worker<R: Renderer>(
     coordinator: CoordinatorHandle,
     initial_backoff: Duration,
     max_backoff: Duration,
+    splash: Duration,
 ) {
+    // Drawn before the state loop is entered, so it does not compete with a
+    // state frame and cannot be pre-empted by one arriving early.  Failure is
+    // logged and otherwise ignored: a broken splash must not stop the device
+    // from working.
+    if !splash.is_zero() {
+        let mut surface = PixelSurface::new(DISPLAY_WIDTH, DISPLAY_HEIGHT);
+        renderer.render(&DisplayView::Splash, &mut surface);
+        match port.show(surface.into_frame()).await {
+            Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
+            Err(error) => tracing::error!(
+                %error,
+                "splash could not be shown; the panel is unlikely to show anything later either"
+            ),
+        }
+        tokio::time::sleep(splash).await;
+        tracing::debug!("splash finished, following device state");
+    }
+
     let mut backoff = initial_backoff;
     while receiver.changed().await.is_ok() {
         let mut pending = receiver.borrow_and_update().clone();
@@ -337,6 +376,10 @@ async fn run_worker<R: Renderer>(
             let revision = state.revision;
             let view = DisplayView::from_state(&state);
             let blank = matches!(view, DisplayView::Standby);
+            // A blank panel is a legitimate view, not a fault -- standby is
+            // supposed to look like a dead screen.  Logged so the two cases
+            // can be told apart from the journal alone.
+            tracing::debug!(revision, blank, ?view, "presenting");
             let result = if blank {
                 port.blank().await
             } else {
@@ -345,6 +388,9 @@ async fn run_worker<R: Renderer>(
                 port.show(surface.into_frame()).await
             };
             let failed = result.is_err();
+            if let Err(error) = &result {
+                tracing::warn!(revision, %error, backoff_ms = backoff.as_millis(), "present failed");
+            }
             if coordinator
                 .send(Event::DisplayPresented {
                     revision,
@@ -495,6 +541,7 @@ struct AtomicLayout {
 
 impl DrmSession {
     fn open(path: &Path) -> Result<Self, DisplayError> {
+        tracing::debug!(path = %path.display(), "opening DRM card");
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -514,6 +561,18 @@ impl DrmSession {
             .into_iter()
             .filter(|info| info.state() == connector::State::Connected)
             .collect();
+        // Named individually: "found 0" and "found 2" have completely
+        // different causes (panel not probed vs. an extra encoder showing up),
+        // and the count alone does not say which connectors were seen.
+        tracing::debug!(
+            total = resources.connectors().len(),
+            connected = connected.len(),
+            names = ?connected
+                .iter()
+                .map(|info| format!("{:?}-{}", info.interface(), info.interface_id()))
+                .collect::<Vec<_>>(),
+            "probed DRM connectors"
+        );
         if connected.len() != 1 {
             return Err(DisplayError::Unavailable(format!(
                 "expected one connected connector, found {}",
@@ -560,6 +619,12 @@ impl DrmSession {
             mode,
         )
         .ok();
+        tracing::info!(
+            path = %path.display(),
+            mode = format!("{}x{}", mode.size().0, mode.size().1),
+            atomic = atomic.is_some(),
+            "DRM display ready"
+        );
         Ok(Self {
             card,
             connector: connector_info.handle(),
@@ -951,6 +1016,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn splash_is_shown_before_any_state_and_survives_a_standby_boot() {
+        // The case the splash exists for: the device comes up in standby, so
+        // every state-driven view is blank. Without the splash the panel
+        // would show nothing at all from boot onwards, which is exactly what
+        // a dead display looks like.
+        let fake = FakeDisplay::default();
+        let observed = fake.clone();
+        let (queue, receiver) = DisplayQueue::new();
+        let (coordinator, coordinator_task) = crate::coordinator::spawn(
+            16,
+            libretouch_ctrl_core::Policy::default(),
+            Arc::new(NoopPorts),
+        );
+        let worker = tokio::spawn(run_worker(
+            Box::new(fake),
+            BasicRenderer,
+            receiver,
+            coordinator.clone(),
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(20),
+        ));
+
+        queue.enqueue(DeviceState {
+            revision: 1,
+            operating_mode: OperatingMode::Standby,
+            ..DeviceState::default()
+        });
+
+        // Still inside the splash window: the frame drawn is the splash, and
+        // the standby blank has not been applied yet.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(observed.frames.lock().unwrap().len(), 1);
+        assert_eq!(*observed.blanks.lock().unwrap(), 0);
+
+        // After it expires, normal state rendering resumes and standby blanks.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(*observed.blanks.lock().unwrap(), 1);
+        assert_eq!(observed.frames.lock().unwrap().len(), 1);
+
+        drop(queue);
+        worker.await.unwrap();
+        coordinator.shutdown().await.unwrap();
+        coordinator_task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn queue_coalesces_to_newest_revision_and_blanks_standby() {
         let fake = FakeDisplay::default();
         let observed = fake.clone();
@@ -967,6 +1079,9 @@ mod tests {
             coordinator.clone(),
             Duration::from_millis(1),
             Duration::from_millis(2),
+            // No splash: these exercise the state loop, and a real splash
+            // duration would only add dead time before the first frame.
+            Duration::ZERO,
         ));
         for revision in 1..=3 {
             let state = DeviceState {
@@ -1015,6 +1130,9 @@ mod tests {
             coordinator.clone(),
             Duration::from_millis(1),
             Duration::from_millis(2),
+            // No splash: these exercise the state loop, and a real splash
+            // duration would only add dead time before the first frame.
+            Duration::ZERO,
         ));
         queue.enqueue(DeviceState {
             revision: 1,

@@ -122,7 +122,9 @@ impl Interpreter {
                     .fold((now, now), |(min, max), time| {
                         (min.min(time), max.max(time))
                     });
-                if latest.duration_since(earliest) <= self.chord_threshold {
+                let spread = latest.duration_since(earliest);
+                if spread <= self.chord_threshold {
+                    tracing::info!(?chord.keys, action = ?chord.action, "chord fired");
                     for component in &chord.keys {
                         if let Some(held) = self.held.get_mut(component) {
                             held.suppressed = true;
@@ -130,6 +132,15 @@ impl Interpreter {
                     }
                     return vec![chord.action.clone()];
                 }
+                // Every key was down, so the gesture was attempted and only
+                // the timing missed.  Without this the user gets no feedback
+                // at all and cannot tell "wrong keys" from "too slow".
+                tracing::info!(
+                    ?chord.keys,
+                    spread_ms = spread.as_millis(),
+                    threshold_ms = self.chord_threshold.as_millis(),
+                    "chord keys all held but pressed too far apart; raise input.chord_threshold_milliseconds"
+                );
             }
         }
         Vec::new()
@@ -307,15 +318,48 @@ fn discover(directory: &Path, rules: &[InputDeviceConfig]) -> Vec<MatchedDevice>
                 .is_some_and(|name| name.starts_with("event"))
         })
         .filter_map(|path| {
-            let device = Device::open(&path).ok()?;
-            let keys = device.supported_keys()?;
-            let rule = rules
+            // Every failure below used to be swallowed by `.ok()?`, which made
+            // "cannot open the node" and "no rule matches this device" produce
+            // the identical symptom: nothing happens and nothing is logged.
+            // They have completely different fixes, so they are now told
+            // apart.
+            let device = match Device::open(&path) {
+                Ok(device) => device,
+                Err(error) => {
+                    tracing::warn!(device = %path.display(), %error, "cannot open evdev node");
+                    return None;
+                }
+            };
+            let name = device.name().unwrap_or("<unnamed>").to_owned();
+            let Some(keys) = device.supported_keys() else {
+                tracing::debug!(device = %path.display(), name, "device reports no key capability");
+                return None;
+            };
+            let Some(rule) = rules
                 .iter()
-                .find(|rule| matches_rule(device.name(), keys, rule))?;
-            Some(MatchedDevice {
-                path,
-                origin: parse_origin(&rule.origin).ok()?,
-            })
+                .find(|rule| matches_rule(device.name(), keys, rule))
+            else {
+                // The name is the thing that has to match exactly, so print it
+                // next to what was configured -- this is the log line that
+                // tells you a device is called something other than you think.
+                tracing::debug!(
+                    device = %path.display(),
+                    name,
+                    configured = ?rules.iter().map(|rule| rule.name.as_str()).collect::<Vec<_>>(),
+                    "no configured rule matches this device"
+                );
+                return None;
+            };
+            match parse_origin(&rule.origin) {
+                Ok(origin) => {
+                    tracing::info!(device = %path.display(), name, ?origin, "input device matched");
+                    Some(MatchedDevice { path, origin })
+                }
+                Err(error) => {
+                    tracing::warn!(name, origin = %rule.origin, %error, "invalid origin in config");
+                    None
+                }
+            }
         })
         .collect()
 }
@@ -353,11 +397,19 @@ async fn read_device(
                     2 => KeyTransition::Repeat,
                     _ => continue,
                 };
-                dispatch_actions(
-                    interpreter.event(KeyCode::new(event.code()), transition, Instant::now()),
-                    &device.origin,
-                    &coordinator,
-                ).await;
+                let code = KeyCode::new(event.code());
+                let actions = interpreter.event(code, transition, Instant::now());
+                // The raw key, before any mapping: this is what separates "the
+                // button is not reaching us" from "the button arrives and maps
+                // to nothing".  A key with no mapping is silent otherwise.
+                tracing::debug!(
+                    key = ?code,
+                    ?transition,
+                    device = %device.path.display(),
+                    actions = actions.len(),
+                    "key event"
+                );
+                dispatch_actions(actions, &device.origin, &coordinator).await;
             }
             () = sleep_until(deadline), if deadline.is_some() => {
                 dispatch_actions(
@@ -389,9 +441,15 @@ async fn dispatch_actions(
         if coordinator.send(Event::Activity).await.is_err() {
             return;
         }
-        if let Some(command) = action.command()
-            && coordinator.command(command, origin.clone()).await.is_err()
-        {
+        // Actions that only count as activity (waking the display, say) carry
+        // no command; without the log line below they look like a command
+        // that was silently dropped.
+        let Some(command) = action.command() else {
+            tracing::debug!(?action, "input action with no command");
+            continue;
+        };
+        tracing::info!(?action, ?command, ?origin, "input command");
+        if coordinator.command(command, origin.clone()).await.is_err() {
             return;
         }
     }

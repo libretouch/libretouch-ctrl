@@ -153,9 +153,26 @@ async fn main() -> Result<()> {
         }
     }
     if config.input.enabled {
+        // The mapped key count is the quickest way to spot a config that
+        // parsed but bound nothing -- an empty map reads as dead buttons.
+        tracing::info!(
+            devices = config.input.devices.len(),
+            keys_mapped = config.input.key_map.len(),
+            long_press_mapped = config.input.long_press_map.len(),
+            chords = config.input.chords.len(),
+            chord_threshold_ms = config.input.chord_threshold_milliseconds,
+            "input enabled"
+        );
         input::spawn(config.input.clone(), coordinator.clone());
+    } else {
+        tracing::warn!("input is disabled in config; no button will do anything");
     }
     if config.amplifier.enabled {
+        tracing::info!(
+            standby_line = ?config.amplifier.standby_line,
+            fault_line = ?config.amplifier.fault_line,
+            "amplifier enabled"
+        );
         amplifier::spawn_monitor(config.amplifier.clone(), coordinator.clone());
     }
     if config.display.enabled {

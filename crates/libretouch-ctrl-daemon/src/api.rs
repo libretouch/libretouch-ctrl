@@ -78,12 +78,28 @@ impl PairingManager {
 
     pub fn open(&self, operation: OperationId) -> Vec<Event> {
         if !self.display_available {
+            // Refusing here is correct -- a code nobody can read is not a
+            // pairing -- but it used to be silent, which is indistinguishable
+            // from the trigger never having fired.
+            tracing::warn!(
+                ?operation,
+                "pairing refused: display is disabled in config, so the code could not be shown"
+            );
             return vec![Event::ApiPairingClosed { operation }];
         }
         self.attempts.lock().expect("attempt lock poisoned").clear();
         let numeric = rand::random_range(0_u32..1_000_000);
         let code = PairingCode::new(format!("{numeric:06}"))
             .expect("formatted six-digit pairing code is valid");
+        tracing::info!(seconds = self.duration.as_secs(), "pairing window open");
+        // The code itself is deliberately kept at debug, and only reachable
+        // with RUST_LOG=debug.  `PairingCode` has a redacting Debug impl
+        // precisely so it never lands in a log by accident, and that is worth
+        // preserving -- but `display_available` above is a config flag rather
+        // than proof the panel renders, so with a dark OLED the code exists
+        // and cannot be read, and pairing is impossible with no way to see
+        // why.  This is the bring-up escape hatch, off by default.
+        tracing::debug!(code = %code.expose(), "pairing code issued");
         *self.inner.lock().expect("pairing lock poisoned") = Some(PairingRuntime {
             operation,
             code: code.clone(),

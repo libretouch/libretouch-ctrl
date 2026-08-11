@@ -5,6 +5,14 @@ After=dbus.service systemd-udevd.service
 [Service]
 Type=notify
 ExecStart=/usr/bin/libretouch-ctrl
+
+# Lifecycle and every command are logged at info. Raise to debug for the
+# per-key and per-frame detail -- which evdev nodes were seen and rejected,
+# every raw key code before mapping, each frame presented, and the pairing
+# code when the display cannot show it:
+#     systemctl edit libretouch-ctrl   ->   Environment=RUST_LOG=debug
+# Per-module also works, e.g. RUST_LOG=info,libretouch_ctrl=debug
+Environment=RUST_LOG=info
 Restart=on-failure
 User=libretouch-ctrl
 Group=libretouch-ctrl

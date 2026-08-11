@@ -197,6 +197,14 @@ pub struct DisplayConfig {
     pub device: PathBuf,
     pub reconnect_initial_milliseconds: u64,
     pub reconnect_max_seconds: u64,
+    /// How long to hold the startup splash before the first state frame.
+    ///
+    /// Every other view follows device state, and a device that boots into
+    /// standby renders a deliberately blank screen -- which looks exactly
+    /// like a display that never worked at all.  The splash is the one frame
+    /// drawn unconditionally, so a blank panel after boot means something is
+    /// actually wrong.  Zero disables it.
+    pub splash_seconds: u64,
 }
 
 impl Default for DisplayConfig {
@@ -206,6 +214,7 @@ impl Default for DisplayConfig {
             device: PathBuf::from("/dev/dri/card0"),
             reconnect_initial_milliseconds: 250,
             reconnect_max_seconds: 30,
+            splash_seconds: 5,
         }
     }
 }
