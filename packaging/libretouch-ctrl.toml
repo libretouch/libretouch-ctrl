@@ -51,7 +51,7 @@ reconnect_max_seconds = 30
 data_dir = "/var/lib/libretouch-ctrl"
 
 [api]
-enabled = false
+enabled = true
 bind = "[::]:8443"
 subject_alt_names = ["libretouch.local"]
 pairing_window_seconds = 120
