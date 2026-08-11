@@ -1,0 +1,51 @@
+[Unit]
+Description=libretouch display server
+Documentation=file:///usr/share/doc/libretouch/display-server.md
+
+# Starts as early as the DRM device can exist, which is the whole point: the
+# boot animation is worth nothing if it appears after boot is over. That means
+# before basic.target, and specifically *without* waiting for dbus.service --
+# the server drives the panel first and connects to the bus whenever it turns
+# up, retrying until then. See service.rs.
+DefaultDependencies=no
+After=systemd-udev-settle.service modprobe@drm.service
+Before=basic.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/libretouch-displayd
+
+# The panel must not be left lit by a crash loop, and a display server that is
+# not running means no client can draw at all.
+Restart=always
+RestartSec=1s
+
+# Root, and deliberately so: this process is DRM master for the lifetime of
+# the system. Dropping to a user would mean the panel is only reachable while
+# that user's session-less DRM access holds, which is exactly the fragility
+# this server exists to remove.
+#
+# It is a small process with one job, so the rest is locked down hard.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+# /dev/dri only. DevicePolicy=closed denies everything else.
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+
+[Install]
+WantedBy=sysinit.target

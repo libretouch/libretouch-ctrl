@@ -1,0 +1,347 @@
+//! The D-Bus surface and the event loop.
+//!
+//! The interface is deliberately tiny: pixels in, panel off, that is all. It
+//! describes the *panel*, not the UI, so it does not change when a client
+//! grows a new screen. Everything about layout, fonts and what a "pairing
+//! view" looks like stays in the client, along with its tests.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use futures_util::StreamExt as _;
+use tokio::sync::Mutex;
+use zbus::{connection, fdo, interface, names::UniqueName};
+
+use crate::drm::Output;
+use crate::frame::{
+    DISPLAY_HEIGHT, DISPLAY_WIDTH, GREY4_FRAME_BYTES, Grey4Frame, WIRE_BITS_PER_PIXEL,
+};
+use crate::phase::{Action, Machine, Phase};
+use crate::splash::{LoopState, Splash};
+
+pub const BUS_NAME: &str = "org.libretouch.Display";
+pub const OBJECT_PATH: &str = "/org/libretouch/Display";
+
+/// Everything the interface and the splash timer both touch.
+#[derive(Debug)]
+struct Inner {
+    output: Output,
+    machine: Machine,
+    /// Unique bus name of the client that owns the panel, so its departure
+    /// can be noticed. Not the well-known name: a client is identified by its
+    /// connection, and that is what vanishes when it dies.
+    client: Option<String>,
+}
+
+impl Inner {
+    /// Carry out what the phase machine decided.
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Show(frame) => {
+                if let Err(error) = self.output.show(&frame) {
+                    tracing::error!(%error, "present failed");
+                }
+            }
+            Action::Disable => {
+                if let Err(error) = self.output.disable() {
+                    tracing::error!(%error, "disabling the panel failed");
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Display {
+    inner: Arc<Mutex<Inner>>,
+}
+
+// The property accessors take no await, but the interface macro requires the
+// async signature, so the lint cannot be satisfied without breaking zbus.
+#[allow(clippy::unused_async)]
+#[interface(name = "org.libretouch.Display1")]
+impl Display {
+    /// Put a frame on the panel.
+    ///
+    /// `frame` is exactly `GREY4_FRAME_BYTES` of 4bpp greyscale, two pixels
+    /// per byte, even x in the high nibble -- the `DRM_FORMAT_R4` layout.
+    ///
+    /// Presenting during the boot animation does not interrupt it: the frame
+    /// is held and shown when the animation reaches the end of its loop, so
+    /// the handover happens at the animation's own seam. The call returns
+    /// immediately either way; it is not a promise that the frame is lit yet.
+    async fn present(
+        &self,
+        frame: Vec<u8>,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let frame = Grey4Frame::from_wire(frame)
+            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let sender = sender_of(&header)?;
+
+        let mut inner = self.inner.lock().await;
+        if inner.client.as_deref() != Some(sender.as_str()) {
+            // Last writer wins, matching how Batahola arbitrates audio
+            // sources. There is one client today; if that ever stops being
+            // true this is the line to revisit, and the log says when.
+            if let Some(previous) = &inner.client {
+                tracing::info!(%previous, new = %sender, "panel taken over by another client");
+            } else {
+                tracing::info!(client = %sender, "client claimed the panel");
+            }
+            inner.client = Some(sender);
+        }
+        let action = inner.machine.present(frame);
+        inner.apply(action);
+        Ok(())
+    }
+
+    /// Turn the panel off while keeping the claim.
+    ///
+    /// For standby: the client stays responsible for the panel and can bring
+    /// it back with the next `Present`.
+    async fn blank(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> fdo::Result<()> {
+        let sender = sender_of(&header)?;
+        let mut inner = self.inner.lock().await;
+        inner.client = Some(sender);
+        let action = inner.machine.blank();
+        inner.apply(action);
+        Ok(())
+    }
+
+    /// Give up the panel. The server disables it.
+    async fn release(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> fdo::Result<()> {
+        let sender = sender_of(&header)?;
+        let mut inner = self.inner.lock().await;
+        if inner.client.as_deref() != Some(sender.as_str()) {
+            // Releasing something you do not hold is a no-op rather than an
+            // error: it makes client shutdown paths simpler and cannot hurt.
+            return Ok(());
+        }
+        inner.client = None;
+        let action = inner.machine.client_gone();
+        inner.apply(action);
+        Ok(())
+    }
+
+    /// Panel width in pixels.
+    #[zbus(property)]
+    async fn width(&self) -> u32 {
+        DISPLAY_WIDTH
+    }
+
+    /// Panel height in pixels.
+    #[zbus(property)]
+    async fn height(&self) -> u32 {
+        DISPLAY_HEIGHT
+    }
+
+    /// Bits per pixel on the wire. Clients size their buffers from this
+    /// rather than assuming, so a panel change does not silently corrupt.
+    #[zbus(property)]
+    async fn bits_per_pixel(&self) -> u32 {
+        WIRE_BITS_PER_PIXEL
+    }
+
+    /// Exact size of a `Present` payload.
+    #[zbus(property)]
+    async fn frame_bytes(&self) -> u32 {
+        u32::try_from(GREY4_FRAME_BYTES).unwrap_or(u32::MAX)
+    }
+
+    /// "splash", "handing-over", "client" or "off". Diagnostics only --
+    /// clients must not branch on it, because it races with their own calls.
+    #[zbus(property)]
+    async fn phase(&self) -> String {
+        self.inner.lock().await.machine.phase().as_str().to_owned()
+    }
+}
+
+fn sender_of(header: &zbus::message::Header<'_>) -> fdo::Result<String> {
+    header
+        .sender()
+        .map(UniqueName::to_string)
+        .ok_or_else(|| fdo::Error::Failed("message has no sender".into()))
+}
+
+pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duration) -> Result<()> {
+    let inner = Arc::new(Mutex::new(Inner {
+        output,
+        machine: Machine::new(splash_timeout),
+        client: None,
+    }));
+
+    // Order matters here, and it is the opposite of the obvious one.
+    //
+    // The panel is driven first, before any thought is given to D-Bus. This
+    // unit starts as early as the DRM device exists -- well before
+    // dbus.service -- because the whole point of a boot splash is to be up
+    // while the rest of the system still is not. Connecting to the bus first
+    // would mean no splash at all on a boot where dbus is slow, and no splash
+    // ever on a boot where it fails.
+    //
+    // So: animation now, bus when it turns up. Nothing about showing frames
+    // needs a bus; only accepting frames from a client does.
+    tokio::spawn(drive_splash(inner.clone(), splash, splash_timeout));
+
+    // Retries forever rather than failing. There is no useful "give up" here:
+    // if the bus never appears the splash timeout still disables the panel,
+    // and if it appears late the server simply starts accepting clients late.
+    let _connection = serve_when_bus_arrives(inner.clone()).await;
+
+    shutdown_signal().await;
+    tracing::info!("shutting down");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let mut terminate = match tokio::signal::unix::signal(
+        tokio::signal::unix::SignalKind::terminate(),
+    ) {
+        Ok(signal) => signal,
+        Err(error) => {
+            tracing::warn!(%error, "cannot listen for SIGTERM; SIGINT only");
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+/// Connect to the system bus, however long that takes, then serve.
+async fn serve_when_bus_arrives(inner: Arc<Mutex<Inner>>) -> zbus::Connection {
+    const INITIAL: Duration = Duration::from_millis(100);
+    const MAX: Duration = Duration::from_secs(5);
+
+    let mut backoff = INITIAL;
+    let mut complained = false;
+    loop {
+        match try_serve(inner.clone()).await {
+            Ok(connection) => {
+                tracing::info!(bus = BUS_NAME, "display server ready");
+                tokio::spawn(watch_clients(connection.clone(), inner.clone()));
+                return connection;
+            }
+            Err(error) => {
+                // Logged once at warn, then quietly: on an early boot the
+                // first few failures are entirely expected and should not
+                // look like a fault.
+                if complained {
+                    tracing::debug!(%error, "system bus still unavailable");
+                } else {
+                    tracing::warn!(%error, "system bus not available yet; retrying");
+                    complained = true;
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = backoff.saturating_mul(2).min(MAX);
+            }
+        }
+    }
+}
+
+async fn try_serve(inner: Arc<Mutex<Inner>>) -> Result<zbus::Connection> {
+    let display = Display { inner };
+    connection::Builder::system()
+        .context("connect to the system bus")?
+        .name(BUS_NAME)
+        .context("request the display bus name")?
+        .serve_at(OBJECT_PATH, display)
+        .context("export the display interface")?
+        .build()
+        .await
+        .context("start serving")
+}
+
+/// Play the boot animation, and enforce the splash timeout.
+///
+/// Runs independently of the bus so the panel lights up as early as possible.
+async fn drive_splash(
+    inner: Arc<Mutex<Inner>>,
+    splash: Option<Splash>,
+    splash_timeout: Duration,
+) {
+    let Some(mut splash) = splash else {
+        // No animation, so the timeout is the only thing that ends the boot
+        // phase and turns the panel off.
+        tokio::time::sleep(splash_timeout).await;
+        let mut guard = inner.lock().await;
+        let action = guard.machine.tick(splash_timeout);
+        guard.apply(action);
+        return;
+    };
+
+    loop {
+        let (delay, handed_over) = {
+            let mut guard = inner.lock().await;
+            if !matches!(guard.machine.phase(), Phase::Splash | Phase::HandingOver) {
+                return;
+            }
+            let current = splash.current().clone();
+            guard.apply(Action::Show(Box::new(current.frame)));
+            match splash.advance() {
+                LoopState::Completed => {
+                    // The seam. If a client is waiting this is where it takes
+                    // over; see phase.rs.
+                    let action = guard.machine.splash_loop_completed();
+                    let handed_over = !matches!(action, Action::None);
+                    guard.apply(action);
+                    (current.delay, handed_over)
+                }
+                LoopState::Running => (current.delay, false),
+            }
+        };
+        if handed_over {
+            return;
+        }
+        tokio::time::sleep(delay).await;
+        let mut guard = inner.lock().await;
+        let action = guard.machine.tick(delay);
+        let stop = matches!(action, Action::Disable);
+        guard.apply(action);
+        if stop {
+            return;
+        }
+    }
+}
+
+/// Disable the panel when the owning client disappears from the bus.
+///
+/// Without this a client that crashes leaves its last frame lit forever,
+/// which on an OLED is exactly the burn-in the splash rules exist to avoid.
+async fn watch_clients(connection: zbus::Connection, inner: Arc<Mutex<Inner>>) {
+    let proxy = match fdo::DBusProxy::new(&connection).await {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            tracing::error!(%error, "cannot watch for client departure");
+            return;
+        }
+    };
+    let mut changes = match proxy.receive_name_owner_changed().await {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::error!(%error, "cannot watch for client departure");
+            return;
+        }
+    };
+    while let Some(signal) = changes.next().await {
+        let Ok(args) = signal.args() else { continue };
+        // A unique name losing its owner with no replacement means that
+        // connection is gone.
+        if !args.new_owner().is_none() {
+            continue;
+        }
+        let name = args.name().to_string();
+        let mut guard = inner.lock().await;
+        if guard.client.as_deref() == Some(name.as_str()) {
+            tracing::warn!(client = %name, "client disappeared from the bus");
+            guard.client = None;
+            let action = guard.machine.client_gone();
+            guard.apply(action);
+        }
+    }
+}

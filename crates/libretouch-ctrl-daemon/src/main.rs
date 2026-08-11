@@ -6,6 +6,7 @@ mod batahola;
 mod config;
 mod coordinator;
 mod display;
+mod displayd;
 mod input;
 mod persistence;
 mod ports;
@@ -178,7 +179,7 @@ async fn main() -> Result<()> {
     if config.display.enabled {
         display_queue.enqueue(coordinator.subscribe().borrow().clone());
         display::spawn(
-            config.display.clone(),
+            &config.display,
             display_receiver,
             coordinator.clone(),
         );
