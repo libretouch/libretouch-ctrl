@@ -15,8 +15,8 @@ use std::path::Path;
 
 use drm::buffer::{Buffer, DrmFourcc};
 use drm::control::{
-    self, AtomicCommitFlags, Device as ControlDevice, ModeTypeFlags, atomic, connector, crtc,
-    framebuffer, plane, property,
+    self, AtomicCommitFlags, ClipRect, Device as ControlDevice, ModeTypeFlags, atomic, connector,
+    crtc, framebuffer, plane, property,
 };
 use drm::{ClientCapability, Device as BasicDevice};
 
@@ -166,8 +166,19 @@ impl Output {
         if !self.enabled {
             self.enable()?;
         }
+        // One clip covering the whole panel, and it must not be an empty
+        // slice.  DRM_IOCTL_MODE_DIRTYFB rejects a zero clip count paired
+        // with a non-NULL clips pointer:
+        //
+        //     if (!num_clips != !clips_ptr) { ret = -EINVAL; ... }
+        //         -- drivers/gpu/drm/drm_framebuffer.c
+        //
+        // and `&[]` in Rust is not a null pointer -- it is a dangling but
+        // well-aligned one -- so the driver saw num_clips=0 with a non-NULL
+        // pointer and refused every single present with EINVAL.  Since the
+        // whole frame is rewritten each time, full damage is also honest.
         self.card
-            .dirty_framebuffer(self.framebuffer, &[])
+            .dirty_framebuffer(self.framebuffer, &[full_damage()])
             .map_err(|error| DisplayError::from_io("publish framebuffer", &error))?;
         Ok(())
     }
@@ -195,6 +206,18 @@ impl Output {
                 layout.crtc_active,
                 property::Value::Boolean(false),
             );
+            // Clearing MODE_ID is not optional. A CRTC counts as enabled
+            // exactly when it has a mode blob, and drm_atomic_helper_check_
+            // modeset rejects the commit outright when that disagrees with
+            // whether any connector is attached:
+            //
+            //     if (crtc_state->enable != has_connectors) return -EINVAL;
+            //
+            // Detaching the connector while leaving the mode set is precisely
+            // that disagreement, so every blank failed with EINVAL and the
+            // OLED stayed powered -- showing a dim ghost of the last frame,
+            // which is the burn-in this call exists to prevent.
+            request.add_property(self.crtc, layout.crtc_mode, property::Value::Blob(0));
             self.card
                 .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
                 .map_err(|error| DisplayError::from_io("atomic blank", &error))?;
@@ -409,6 +432,20 @@ fn prepare_atomic(
 
 
 const BYTES_PER_PIXEL: usize = 4;
+
+/// Damage rectangle covering the whole panel.
+///
+/// Every present rewrites the entire framebuffer, so there is no partial
+/// damage to describe. It exists as a named constant because passing *no*
+/// rectangles is the thing that must never happen again -- see `show`.
+fn full_damage() -> ClipRect {
+    ClipRect::new(
+        0,
+        0,
+        u16::try_from(DISPLAY_WIDTH).expect("display width fits a clip rect"),
+        u16::try_from(DISPLAY_HEIGHT).expect("display height fits a clip rect"),
+    )
+}
 
 /// Why the panel could not be driven.
 #[derive(Debug, thiserror::Error)]
