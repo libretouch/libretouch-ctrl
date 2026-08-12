@@ -28,23 +28,16 @@ After=systemd-journald.socket
 Type=simple
 ExecStart=/usr/bin/libretouch-displayd
 
-# The journal alone is not a reliable sink for what this unit says.
+# Output stays on the journal, which is what journalctl -u reads and where
+# the structured fields survive. The copy that outlives early boot is written
+# by the server itself into the kernel ring buffer -- see kmsg.rs for why the
+# journal cannot be the only sink on a device with no battery-backed clock,
+# and DeviceAllow below for what that needs.
 #
-# Measured on hardware: journald's own first record of the boot lands at 24s,
-# and this unit is started right after the DRM module at 13s. Its first three
-# lines -- the startup banner, the panel geometry, and the frame count of the
-# boot animation -- were written into that gap and never appeared, in the
-# journal or anywhere else, while everything from 51s on came through intact.
-# Ordering after systemd-journald.socket did not recover them.
-#
-# So the milestones go to the console as well, where they are on the serial
-# log from the first line and survive a journal that is not yet keeping
-# records. This is affordable only because the failure paths no longer repeat
-# themselves (see Inner::note in service.rs): the same fault used to emit 665
-# identical lines, and 665 lines at 115200 baud is a boot-time cost, not just
-# noise.
-StandardOutput=journal+console
-StandardError=journal+console
+# Not journal+console: journald forwards to the console best-effort, and on a
+# 115200 serial console it truncated every one of these lines at around a
+# hundred characters, cutting the message off after the module path. printk
+# does not have that problem.
 
 # The panel must not be left lit by a crash loop, and a display server that is
 # not running means no client can draw at all -- so a fault restarts.
@@ -77,9 +70,16 @@ MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 
-# /dev/dri only. DevicePolicy=closed denies everything else.
+# /dev/dri, and write-only access to the kernel ring buffer for the log copy
+# described above. DevicePolicy=closed denies everything else.
+#
+# ProtectKernelLogs is deliberately not set: it would take CAP_SYSLOG away and
+# make /dev/kmsg unopenable, which is the one thing this log copy depends on.
+# The write direction is all that is granted -- the server never reads the
+# ring buffer back.
 DevicePolicy=closed
 DeviceAllow=char-drm rw
+DeviceAllow=/dev/kmsg w
 
 [Install]
 WantedBy=sysinit.target

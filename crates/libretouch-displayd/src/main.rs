@@ -8,6 +8,7 @@
 
 mod drm;
 mod frame;
+mod kmsg;
 mod phase;
 mod service;
 mod splash;
@@ -104,8 +105,17 @@ async fn open_panel(device: &std::path::Path, wait: Duration) -> Result<Option<d
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    // See kmsg.rs: the journal drops everything this unit says before the
+    // clock is corrected, which is all of its startup.
+    let log = kmsg::Tee::new();
+    let reaches_kmsg = log.reaches_kmsg();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(log)
+        // Nothing reads this on a terminal: the output goes to journald and
+        // to the kernel ring buffer, where escape sequences are noise that
+        // has to be filtered back out before the log can be read.
+        .with_ansi(false)
         .try_init()
         .map_err(|error| anyhow::anyhow!("initialize tracing: {error}"))?;
 
@@ -115,8 +125,16 @@ async fn main() -> Result<()> {
         splash = %args.splash.display(),
         splash_timeout_seconds = args.splash_timeout_seconds,
         wait_for_panel_seconds = args.wait_for_panel_seconds,
+        kmsg = reaches_kmsg,
         "starting"
     );
+    if !reaches_kmsg {
+        // Deliberately after "starting", so the journal shows what was lost
+        // rather than only that something was.
+        tracing::warn!(
+            "cannot write /dev/kmsg; early-boot logging is journal-only and will be discarded"
+        );
+    }
 
     // Opened once, held forever. This is the entire point of the process: DRM
     // master is taken at startup and never released, so no other process can
