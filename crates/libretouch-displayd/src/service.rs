@@ -13,7 +13,7 @@ use futures_util::StreamExt as _;
 use tokio::sync::Mutex;
 use zbus::{connection, fdo, interface, names::UniqueName};
 
-use crate::drm::Output;
+use crate::drm::{DisplayError, Output};
 use crate::frame::{
     DISPLAY_HEIGHT, DISPLAY_WIDTH, GREY4_FRAME_BYTES, Grey4Frame, WIRE_BITS_PER_PIXEL,
 };
@@ -32,6 +32,14 @@ struct Inner {
     /// can be noticed. Not the well-known name: a client is identified by its
     /// connection, and that is what vanishes when it dies.
     client: Option<String>,
+    /// Whether the last operation on the panel failed.
+    ///
+    /// A panel that cannot be driven fails on *every* frame, and clients push
+    /// frames continuously, so the failure that matters is the first one. The
+    /// boot instance on hardware produced 665 identical `present failed`
+    /// lines, which is not 665 pieces of information -- it is one, repeated
+    /// until everything that explained it had scrolled out of reach.
+    failing: bool,
 }
 
 impl Inner {
@@ -40,14 +48,35 @@ impl Inner {
         match action {
             Action::None => {}
             Action::Show(frame) => {
-                if let Err(error) = self.output.show(&frame) {
-                    tracing::error!(%error, "present failed");
-                }
+                let result = self.output.show(&frame);
+                self.note("present", result);
             }
             Action::Disable => {
-                if let Err(error) = self.output.disable() {
-                    tracing::error!(%error, "disabling the panel failed");
+                let result = self.output.disable();
+                self.note("disable the panel", result);
+            }
+        }
+    }
+
+    /// Report a panel operation, saying a persistent failure once.
+    fn note(&mut self, operation: &str, result: Result<(), DisplayError>) {
+        match result {
+            Ok(()) => {
+                if self.failing {
+                    self.failing = false;
+                    tracing::info!(operation, "the panel is responding again");
                 }
+            }
+            Err(error) if self.failing => {
+                tracing::debug!(%error, operation, "panel operation still failing");
+            }
+            Err(error) => {
+                self.failing = true;
+                tracing::error!(
+                    %error,
+                    operation,
+                    "panel operation failed; repeats are logged at debug until it recovers"
+                );
             }
         }
     }
@@ -171,6 +200,7 @@ pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duratio
         output,
         machine: Machine::new(splash_timeout, splash.is_some()),
         client: None,
+        failing: false,
     }));
 
     // Order matters here, and it is the opposite of the obvious one.

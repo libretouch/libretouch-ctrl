@@ -16,6 +16,16 @@ After=modprobe@drm.service
 Before=basic.target shutdown.target
 Conflicts=shutdown.target
 
+# DefaultDependencies=no drops the ordering that would otherwise guarantee a
+# working stdout, and this unit starts early enough for that to bite: on
+# hardware the journal for this unit began 27 seconds in, with every line
+# before that -- including the ones naming the fault -- written to a stdout
+# that had nowhere to go yet. Ordering after the socket, and pulling it in, is
+# what makes the first line as reliable as the last. The socket unit is
+# DefaultDependencies=no itself and costs nothing to activate.
+Wants=systemd-journald.socket
+After=systemd-journald.socket
+
 [Service]
 Type=simple
 ExecStart=/usr/bin/libretouch-displayd
