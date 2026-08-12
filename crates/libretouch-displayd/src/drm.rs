@@ -82,6 +82,42 @@ impl Output {
                 _ => DisplayError::from_io("open DRM card", &error),
             })?;
         let card = Card(file);
+
+        // Claiming master explicitly rather than relying on getting it for
+        // free as the first opener.  On hardware the boot instance opened the
+        // card, was silently not master, and every atomic modeset came back
+        // EACCES for the life of the process -- while a manual restart of the
+        // same binary worked, because by then whatever held it at boot was
+        // gone.  DRM only grants master at open when nobody else holds it, and
+        // it is never granted retroactively, so the ioctl has to be asked for.
+        // Retried briefly because the transient holder is by definition on its
+        // way out.
+        {
+            const ATTEMPTS: u32 = 20;
+            let mut granted = card.acquire_master_lock();
+            let mut waited = 0;
+            while granted.is_err() && waited < ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                waited += 1;
+                granted = card.acquire_master_lock();
+            }
+            match granted {
+                Ok(()) if waited > 0 => tracing::warn!(
+                    waited_ms = waited * 100,
+                    "another process held DRM master at startup; it has been taken now"
+                ),
+                Ok(()) => tracing::debug!("DRM master acquired"),
+                // Not fatal on its own: a card with no competing master
+                // answers modesets anyway, and failing here would turn a
+                // recoverable state into a restart loop.  The modeset error
+                // that follows, if any, is the one worth reading.
+                Err(error) => tracing::error!(
+                    %error,
+                    "could not acquire DRM master; modesets will fail with EACCES"
+                ),
+            }
+        }
+
         let resources = card
             .resource_handles()
             .map_err(|error| DisplayError::from_io("query DRM resources", &error))?;
