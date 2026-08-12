@@ -642,3 +642,81 @@ fn foreground_cancel_closes_the_exact_pairing_operation() {
             .contains(&Effect::CloseApiPairing { operation })
     );
 }
+
+#[test]
+fn physical_non_power_key_cancels_pairing_without_running_its_action() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Keypad,
+    );
+    let operation = opened.state.pairing.as_ref().unwrap().operation;
+    let cancelled = command(
+        opened.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Ir,
+    );
+
+    assert!(cancelled.state.pairing.is_none());
+    assert!(
+        cancelled
+            .effects
+            .contains(&Effect::CloseApiPairing { operation })
+    );
+    assert!(
+        !cancelled
+            .effects
+            .iter()
+            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))) })
+    );
+}
+
+#[test]
+fn physical_power_key_closes_pairing_and_still_enters_standby() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Keypad,
+    );
+    let pairing_operation = opened.state.pairing.as_ref().unwrap().operation;
+    let powered = command(opened.state, Command::TogglePower, CommandOrigin::Keypad);
+
+    assert!(powered.state.pairing.is_none());
+    assert!(matches!(
+        powered.state.operating_mode,
+        OperatingMode::EnteringStandby { .. }
+    ));
+    assert!(powered.effects.contains(&Effect::CloseApiPairing {
+        operation: pairing_operation
+    }));
+    assert!(
+        powered
+            .effects
+            .iter()
+            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. })) })
+    );
+}
+
+#[test]
+fn api_command_does_not_dismiss_physical_pairing_window() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginApiPairing,
+        CommandOrigin::Keypad,
+    );
+    let adjusted = command(
+        opened.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+
+    assert!(adjusted.state.pairing.is_some());
+    assert!(
+        adjusted
+            .effects
+            .iter()
+            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))) })
+    );
+}

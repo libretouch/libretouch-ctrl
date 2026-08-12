@@ -25,20 +25,21 @@ enum Action {
 }
 
 impl Action {
-    fn command(&self) -> Option<Command> {
+    fn command(&self) -> Command {
         match self {
-            Self::TogglePower => Some(Command::TogglePower),
-            Self::PlayPause => Some(Command::PlayPause),
-            Self::Next => Some(Command::Next),
-            Self::Previous => Some(Command::Previous),
-            Self::Volume(direction) => Some(Command::AdjustVolume(*direction)),
-            Self::SelectSource(source) => Some(Command::SelectSource(source.clone())),
-            Self::Preset(slot) => Some(Command::SelectPreset(*slot)),
-            Self::BeginApiPairing => Some(Command::BeginApiPairing),
-            Self::CancelForeground => Some(Command::CancelForeground),
-            // Feedback is intentionally retained as an interpreted physical activity until
-            // Batahola defines a rating command in its control contract.
-            Self::FeedbackDown | Self::FeedbackUp => None,
+            Self::TogglePower => Command::TogglePower,
+            Self::PlayPause => Command::PlayPause,
+            Self::Next => Command::Next,
+            Self::Previous => Command::Previous,
+            Self::Volume(direction) => Command::AdjustVolume(*direction),
+            Self::SelectSource(source) => Command::SelectSource(source.clone()),
+            Self::Preset(slot) => Command::SelectPreset(*slot),
+            Self::BeginApiPairing => Command::BeginApiPairing,
+            // Feedback remains reserved until Batahola defines a rating command. Treat it as
+            // foreground cancellation so it can still dismiss a modal screen such as pairing.
+            Self::CancelForeground | Self::FeedbackDown | Self::FeedbackUp => {
+                Command::CancelForeground
+            }
         }
     }
 
@@ -457,13 +458,7 @@ async fn dispatch_actions(
         if coordinator.send(Event::Activity).await.is_err() {
             return;
         }
-        // Actions that only count as activity (waking the display, say) carry
-        // no command; without the log line below they look like a command
-        // that was silently dropped.
-        let Some(command) = action.command() else {
-            tracing::debug!(?action, "input action with no command");
-            continue;
-        };
+        let command = action.command();
         tracing::info!(?action, ?command, ?origin, "input command");
         if coordinator.command(command, origin.clone()).await.is_err() {
             return;
@@ -646,6 +641,12 @@ mod tests {
                 .event(KeyCode::KEY_PLAYPAUSE, KeyTransition::Repeat, now)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn reserved_feedback_keys_can_cancel_a_foreground_screen() {
+        assert_eq!(Action::FeedbackDown.command(), Command::CancelForeground);
+        assert_eq!(Action::FeedbackUp.command(), Command::CancelForeground);
     }
 
     #[test]

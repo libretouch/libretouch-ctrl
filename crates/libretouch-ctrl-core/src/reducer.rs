@@ -259,6 +259,16 @@ fn handle_command(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
+    if state.pairing.is_some() && matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
+        close_pairing(state, effects);
+        if !matches!(command, Command::TogglePower) {
+            if is_idle(state) {
+                arm_idle(state, policy, effects);
+            }
+            return;
+        }
+    }
+
     match command {
         Command::SetActive(active) => set_active(state, active, wake_cause(origin), effects),
         Command::TogglePower => {
@@ -341,17 +351,22 @@ fn handle_command(
             effects.push(Effect::OpenApiPairing { operation });
         }
         Command::CancelForeground => {
-            if let Some(pairing) = state.pairing.take() {
-                effects.push(Effect::CloseApiPairing {
-                    operation: pairing.operation,
-                });
-                if is_idle(state) {
-                    arm_idle(state, policy, effects);
-                }
+            if close_pairing(state, effects) && is_idle(state) {
+                arm_idle(state, policy, effects);
             }
         }
         Command::SelectSource(_) => {}
     }
+}
+
+fn close_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {
+    let Some(pairing) = state.pairing.take() else {
+        return false;
+    };
+    effects.push(Effect::CloseApiPairing {
+        operation: pairing.operation,
+    });
+    true
 }
 
 fn wake_cause(origin: &CommandOrigin) -> WakeCause {
