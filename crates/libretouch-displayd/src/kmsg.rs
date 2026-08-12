@@ -111,11 +111,19 @@ impl Drop for Event {
             return;
         }
 
+        // Formatted first, written once. /dev/kmsg is record-oriented and
+        // write! issues one syscall per piece of the format string, so
+        // writing directly to it turns a single event into "libretouch-
+        // displayd", ": " and the message as three separate dmesg lines --
+        // which is how this first went onto the device, with every message
+        // body silently discarded.
+        let record = format!("{TAG}: {line}\n");
+
         // Best effort throughout: a ring buffer that will not take the copy
         // must not take the process down with it, and must not turn one
         // failure into a second log line about failing to log.
         if let Ok(mut kmsg) = kmsg.lock() {
-            let _ = writeln!(kmsg, "{TAG}: {line}");
+            let _ = kmsg.write_all(record.as_bytes());
         }
     }
 }
