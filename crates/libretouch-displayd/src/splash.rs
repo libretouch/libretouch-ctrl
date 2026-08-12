@@ -15,6 +15,9 @@ use std::time::Duration;
 
 use crate::frame::{DISPLAY_HEIGHT, DISPLAY_WIDTH, Grey4Frame};
 
+/// Bytes per pixel in the decoder's RGBA output.
+const CHANNELS: usize = 4;
+
 /// One decoded frame and how long it should stay up.
 #[derive(Clone, Debug)]
 pub struct SplashFrame {
@@ -52,9 +55,9 @@ impl Splash {
             source,
         })?;
         let mut options = gif::DecodeOptions::new();
-        // RGBA so the decoder composites frame disposal for us. GIFs animate
-        // by patching regions of the previous frame; asking for indexed data
-        // would mean reimplementing that compositing here to no benefit.
+        // RGBA so palette lookup and transparency are already resolved. The
+        // decoder still does *not* composite frames onto the canvas -- that is
+        // done below.
         options.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = options.read_info(file)?;
 
@@ -67,11 +70,49 @@ impl Splash {
             });
         }
 
+        // Composite onto a persistent canvas.  A GIF frame is a *sub-rectangle*
+        // patch of the previous image, and the gif crate hands back only that
+        // rectangle -- it does not composite for us, whatever ColorOutput is
+        // asked for.  Taking `frame.buffer` as a whole image is what made the
+        // boot animation decode as "1x1" on hardware and disabled the splash
+        // entirely.
+        let canvas_pixels = DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize;
+        let mut canvas = vec![0u8; canvas_pixels * CHANNELS];
         let mut frames = Vec::new();
+
         while let Some(frame) = decoder.read_next_frame()? {
-            let grey: Vec<u8> = frame
-                .buffer
-                .chunks_exact(4)
+            // Disposal applies to what was on the canvas *before* this frame,
+            // so snapshot first for the Previous method.
+            let snapshot = matches!(frame.dispose, gif::DisposalMethod::Previous)
+                .then(|| canvas.clone());
+
+            let left = usize::from(frame.left);
+            let top = usize::from(frame.top);
+            let width = usize::from(frame.width);
+            let height = usize::from(frame.height);
+            if left + width > DISPLAY_WIDTH as usize || top + height > DISPLAY_HEIGHT as usize {
+                return Err(SplashError::WrongSize {
+                    width: u32::try_from(left + width).unwrap_or(u32::MAX),
+                    height: u32::try_from(top + height).unwrap_or(u32::MAX),
+                });
+            }
+
+            for row in 0..height {
+                for column in 0..width {
+                    let source = (row * width + column) * CHANNELS;
+                    // A transparent pixel leaves whatever was underneath, which
+                    // is the whole point of the patching scheme.
+                    if frame.buffer[source + 3] == 0 {
+                        continue;
+                    }
+                    let target = ((top + row) * DISPLAY_WIDTH as usize + left + column) * CHANNELS;
+                    canvas[target..target + CHANNELS]
+                        .copy_from_slice(&frame.buffer[source..source + CHANNELS]);
+                }
+            }
+
+            let grey: Vec<u8> = canvas
+                .chunks_exact(CHANNELS)
                 .map(|pixel| {
                     // Rec. 601 luma. The source art is greyscale already, so
                     // any sane weighting agrees; this one is stated so a
@@ -86,8 +127,8 @@ impl Splash {
                 })
                 .collect();
             let packed = Grey4Frame::from_grey8(&grey).map_err(|_| SplashError::WrongSize {
-                width: u32::from(frame.width),
-                height: u32::from(frame.height),
+                width: DISPLAY_WIDTH,
+                height: DISPLAY_HEIGHT,
             })?;
             frames.push(SplashFrame {
                 frame: packed,
@@ -100,6 +141,22 @@ impl Splash {
                     ticks => Duration::from_millis(u64::from(ticks) * 10),
                 },
             });
+
+            match frame.dispose {
+                gif::DisposalMethod::Background => {
+                    for row in 0..height {
+                        let start =
+                            ((top + row) * DISPLAY_WIDTH as usize + left) * CHANNELS;
+                        canvas[start..start + width * CHANNELS].fill(0);
+                    }
+                }
+                gif::DisposalMethod::Previous => {
+                    if let Some(snapshot) = snapshot {
+                        canvas = snapshot;
+                    }
+                }
+                gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
+            }
         }
 
         if frames.is_empty() {
@@ -111,6 +168,12 @@ impl Splash {
             "boot animation loaded"
         );
         Ok(Self { frames, index: 0 })
+    }
+
+    /// How many frames the animation has.
+    #[cfg(test)]
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
     }
 
     /// The frame to show now.
@@ -143,6 +206,22 @@ pub enum LoopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real artwork, which is what actually broke: its frames are
+    /// sub-rectangle patches, so reading `frame.buffer` as a whole image
+    /// decoded as "1x1" and disabled the splash on hardware.
+    #[test]
+    fn the_shipped_animation_decodes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../libretouch/sources/meta-libretouch")
+            .join("recipes-graphics/libretouch-gif-player/files/libretouch.gif");
+        if !path.exists() {
+            // The layer is not always checked out beside this repo.
+            return;
+        }
+        let splash = Splash::load(&path).expect("the shipped animation must decode");
+        assert!(splash.frame_count() > 1, "expected an animation, not a still");
+    }
 
     #[test]
     fn missing_file_is_an_error_not_a_panic() {

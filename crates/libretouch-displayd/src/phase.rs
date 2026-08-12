@@ -69,16 +69,20 @@ pub struct Machine {
     pending: Option<Grey4Frame>,
     splash_timeout: Duration,
     elapsed: Duration,
+    /// Whether an animation is actually playing. Without one there is no
+    /// loop-completion event, so the handover seam cannot be used.
+    has_splash: bool,
 }
 
 impl Machine {
     #[must_use]
-    pub fn new(splash_timeout: Duration) -> Self {
+    pub fn new(splash_timeout: Duration, has_splash: bool) -> Self {
         Self {
             phase: Phase::Splash,
             pending: None,
             splash_timeout,
             elapsed: Duration::ZERO,
+            has_splash,
         }
     }
 
@@ -92,6 +96,17 @@ impl Machine {
         match self.phase {
             // Rule 2: do not cut the animation off. Hold the frame until the
             // loop completes.
+            // Waiting for the end of a loop only makes sense when a loop is
+            // running.  With no animation there is nothing to be smooth about
+            // and nothing that will ever report a loop completing, so a
+            // client that waits here waits forever -- which is exactly what
+            // happened on hardware when the boot GIF failed to decode: the
+            // panel sat dark in HandingOver with a frame pending.
+            Phase::Splash if !self.has_splash => {
+                self.phase = Phase::Client;
+                tracing::info!("client presented and there is no animation; taking the panel now");
+                Action::Show(Box::new(frame))
+            }
             Phase::Splash => {
                 self.phase = Phase::HandingOver;
                 self.pending = Some(frame);
@@ -172,7 +187,21 @@ mod tests {
     }
 
     fn machine() -> Machine {
-        Machine::new(Duration::from_mins(1))
+        Machine::new(Duration::from_mins(1), true)
+    }
+
+    #[test]
+    fn with_no_animation_a_client_takes_the_panel_immediately() {
+        // Regression: on hardware the boot GIF failed to decode, so no loop
+        // was running, and a client presenting sat in HandingOver forever
+        // with the panel dark and its frame pending.
+        let mut machine = Machine::new(Duration::from_secs(10), false);
+        let action = machine.present(frame());
+        assert!(
+            matches!(action, Action::Show(_)),
+            "expected the frame to be shown at once, got {action:?}"
+        );
+        assert_eq!(machine.phase(), Phase::Client);
     }
 
     #[test]
@@ -213,7 +242,7 @@ mod tests {
 
     #[test]
     fn splash_timeout_disables_the_panel() {
-        let mut machine = Machine::new(Duration::from_secs(10));
+        let mut machine = Machine::new(Duration::from_secs(10), true);
         assert_eq!(machine.tick(Duration::from_secs(9)), Action::None);
         assert_eq!(machine.tick(Duration::from_secs(1)), Action::Disable);
         assert_eq!(machine.phase(), Phase::Off);
@@ -221,7 +250,7 @@ mod tests {
 
     #[test]
     fn timeout_does_not_fire_once_a_client_owns_the_panel() {
-        let mut machine = Machine::new(Duration::from_secs(10));
+        let mut machine = Machine::new(Duration::from_secs(10), true);
         machine.present(frame());
         machine.splash_loop_completed();
         // Rule 4: burn-in is the client's business now, and the server must

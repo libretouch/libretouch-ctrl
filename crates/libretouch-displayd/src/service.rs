@@ -169,7 +169,7 @@ fn sender_of(header: &zbus::message::Header<'_>) -> fdo::Result<String> {
 pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duration) -> Result<()> {
     let inner = Arc::new(Mutex::new(Inner {
         output,
-        machine: Machine::new(splash_timeout),
+        machine: Machine::new(splash_timeout, splash.is_some()),
         client: None,
     }));
 
