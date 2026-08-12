@@ -17,10 +17,12 @@ Before=basic.target shutdown.target
 Conflicts=shutdown.target
 
 # DefaultDependencies=no drops the ordering that would otherwise guarantee a
-# usable stdout, and this unit starts early enough for that to matter. Cheap,
-# and the socket unit is DefaultDependencies=no itself, so it costs no boot
-# time -- but see StandardOutput below: on hardware this was necessary and not
-# sufficient.
+# usable stdout, and this unit starts early enough for that to matter. The
+# socket unit is DefaultDependencies=no itself, so this costs no boot time.
+#
+# It is not sufficient on its own -- it was tried alone and the startup lines
+# were still discarded, for the reason kmsg.rs describes -- but it is what
+# makes the journal copy correct once journald is keeping records.
 Wants=systemd-journald.socket
 After=systemd-journald.socket
 
