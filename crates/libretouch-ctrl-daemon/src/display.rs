@@ -43,6 +43,7 @@ pub enum DisplayView {
     BluetoothPairing {
         passkey: String,
     },
+    BluetoothPairingReady,
     Degraded {
         subsystem: String,
         detail: String,
@@ -56,6 +57,9 @@ impl DisplayView {
             return Self::BluetoothPairing {
                 passkey: pairing.passkey.expose().into(),
             };
+        }
+        if state.bluetooth_pairing_window.is_some() {
+            return Self::BluetoothPairingReady;
         }
         if let Some(pairing) = &state.pairing
             && !pairing.certificate_fingerprint.is_empty()
@@ -215,6 +219,13 @@ fn view_lines(view: &DisplayView) -> Vec<String> {
             format!("CODE {passkey}"),
             String::new(),
             "Confirm on phone".into(),
+        ],
+        DisplayView::BluetoothPairingReady => vec![
+            "BLUETOOTH PAIR".into(),
+            String::new(),
+            "Ready to pair".into(),
+            String::new(),
+            "60 seconds".into(),
         ],
         DisplayView::Active {
             source,
@@ -556,6 +567,12 @@ mod tests {
         assert_eq!(
             view_lines(&DisplayView::from_state(&state)),
             vec!["BLUETOOTH PAIR", "", "CODE 654321", "", "Confirm on phone"]
+        );
+        state.bluetooth_pairing = None;
+        state.bluetooth_pairing_window = Some(libretouch_ctrl_core::OperationId(11));
+        assert_eq!(
+            view_lines(&DisplayView::from_state(&state)),
+            vec!["BLUETOOTH PAIR", "", "Ready to pair", "", "60 seconds"]
         );
     }
 

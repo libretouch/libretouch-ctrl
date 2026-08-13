@@ -15,7 +15,7 @@ use libretouch_ctrl_core::{
     AdapterStatus, EffectError, Event, OperationId, PairingCode, Subsystem,
 };
 use zbus::fdo;
-use zbus::zvariant::{ObjectPath, OwnedValue};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{Connection, interface};
 
 use crate::config::BluetoothConfig;
@@ -51,6 +51,8 @@ trait Adapter {
 
 #[zbus::proxy(interface = "org.bluez.Device1", default_service = "org.bluez")]
 trait Device {
+    #[zbus(property)]
+    fn paired(&self) -> zbus::Result<bool>;
     #[zbus(property)]
     fn set_trusted(&self, trusted: bool) -> zbus::Result<()>;
 }
@@ -175,7 +177,7 @@ struct PairingAgent {
 }
 
 impl PairingAgent {
-    async fn show(&self, passkey: u32) {
+    async fn show(&self, device: ObjectPath<'_>, passkey: u32) {
         let operation = OperationId(NEXT_OPERATION.fetch_add(1, Ordering::Relaxed));
         self.current.store(operation.0, Ordering::Release);
         let passkey = PairingCode::new(format!("{:06}", passkey % 1_000_000))
@@ -193,6 +195,8 @@ impl PairingAgent {
         {
             return;
         }
+
+        self.watch_for_pairing(device.to_owned().into(), operation);
 
         let coordinator = self.coordinator.clone();
         let current = Arc::clone(&self.current);
@@ -220,6 +224,39 @@ impl PairingAgent {
         }
     }
 
+    async fn clear_operation(&self, operation: OperationId) {
+        if self
+            .current
+            .compare_exchange(operation.0, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let _ = self
+                .coordinator
+                .send(Event::BluetoothPairingClosed { operation })
+                .await;
+        }
+    }
+
+    fn watch_for_pairing(&self, device: OwnedObjectPath, operation: OperationId) {
+        let agent = self.clone();
+        tokio::spawn(async move {
+            let Ok(builder) = DeviceProxy::builder(&agent.connection).path(device) else {
+                return;
+            };
+            let Ok(proxy) = builder.build().await else {
+                return;
+            };
+            let deadline = Instant::now() + agent.display_duration;
+            while Instant::now() < deadline {
+                if proxy.paired().await.unwrap_or(false) {
+                    agent.clear_operation(operation).await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+    }
+
     async fn trust(&self, device: ObjectPath<'_>) -> fdo::Result<()> {
         let proxy = DeviceProxy::builder(&self.connection)
             .path(device)
@@ -242,38 +279,35 @@ impl PairingAgent {
     }
 
     async fn request_pin_code(&self, device: ObjectPath<'_>) -> String {
-        let _ = device;
         let passkey = rand::random_range(0_u32..1_000_000);
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         format!("{passkey:06}")
     }
 
     async fn display_pin_code(&self, device: ObjectPath<'_>, pin_code: String) {
-        let _ = device;
         if let Ok(passkey) = pin_code.parse::<u32>() {
-            self.show(passkey).await;
+            self.show(device, passkey).await;
         }
     }
 
     async fn request_passkey(&self, device: ObjectPath<'_>) -> u32 {
-        let _ = device;
         let passkey = rand::random_range(0_u32..1_000_000);
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         passkey
     }
 
     async fn display_passkey(&self, device: ObjectPath<'_>, passkey: u32, entered: u16) {
-        let _ = (device, entered);
-        self.show(passkey).await;
+        let _ = entered;
+        self.show(device, passkey).await;
     }
 
     async fn request_confirmation(&self, device: ObjectPath<'_>, passkey: u32) -> fdo::Result<()> {
-        let _ = device;
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         Ok(())
     }
 
     async fn request_authorization(&self, device: ObjectPath<'_>) -> fdo::Result<()> {
+        self.clear().await;
         if let Err(error) = self.trust(device).await {
             tracing::warn!(%error, "Bluetooth device authorized but could not be marked trusted");
         }
@@ -282,6 +316,7 @@ impl PairingAgent {
 
     async fn authorize_service(&self, device: ObjectPath<'_>, uuid: String) -> fdo::Result<()> {
         let _ = uuid;
+        self.clear().await;
         if let Err(error) = self.trust(device).await {
             tracing::warn!(%error, "Bluetooth service authorized but device could not be marked trusted");
         }
