@@ -20,6 +20,9 @@ scan_interval_milliseconds = 1000
 chord_threshold_milliseconds = 400
 long_press_milliseconds = 800
 
+[input.long_press_map]
+KEY_AUX = "begin_bluetooth_pairing"
+
 [[input.chords]]
 keys = ["KEY_VOLUMEUP", "KEY_VOLUMEDOWN"]
 action = "begin_api_pairing"

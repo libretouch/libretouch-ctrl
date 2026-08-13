@@ -211,6 +211,8 @@ pub struct DeviceState {
     pub pairing: Option<ApiPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
+    #[serde(skip_serializing, default)]
+    pub bluetooth_pairing_window: Option<OperationId>,
     pub degraded: BTreeMap<Subsystem, DegradedReason>,
     pub idle_generation: u64,
     pub idle_armed: bool,
@@ -237,6 +239,7 @@ impl Default for DeviceState {
             presets: std::array::from_fn(|_| None),
             pairing: None,
             bluetooth_pairing: None,
+            bluetooth_pairing_window: None,
             degraded: BTreeMap::new(),
             idle_generation: 0,
             idle_armed: false,

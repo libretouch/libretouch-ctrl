@@ -438,6 +438,7 @@ impl Config {
         Policy {
             idle_timeout: Duration::from_secs(self.device.idle_timeout_seconds),
             volume_step: self.device.volume_step,
+            bluetooth_pairing_window: Duration::from_mins(1),
         }
     }
 

@@ -6,6 +6,7 @@ use libretouch_ctrl_core::{BataholaCommand, DeviceState, Effect, EffectError, Ev
 use crate::amplifier::{AmplifierPort, effect_error as amplifier_effect_error};
 use crate::api::PairingManager;
 use crate::batahola::{BataholaPort, PortError};
+use crate::bluetooth::BluetoothManager;
 use crate::display::DisplayQueue;
 use crate::persistence::PersistenceHandle;
 
@@ -49,7 +50,8 @@ impl EffectDispatcher for NoopPorts {
             Effect::Render
             | Effect::Persist(_)
             | Effect::OpenApiPairing { .. }
-            | Effect::CloseApiPairing { .. } => Vec::new(),
+            | Effect::CloseApiPairing { .. }
+            | Effect::OpenBluetoothPairing { .. } => Vec::new(),
             Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")
             }
@@ -64,6 +66,7 @@ pub struct Ports {
     pub display: Option<DisplayQueue>,
     pub persistence: PersistenceHandle,
     pub pairing: Option<PairingManager>,
+    pub bluetooth: Option<BluetoothManager>,
 }
 
 #[async_trait]
@@ -139,6 +142,17 @@ impl EffectDispatcher for Ports {
                     pairing.close(operation);
                 }
                 Vec::new()
+            }
+            Effect::OpenBluetoothPairing {
+                operation,
+                duration,
+            } => {
+                if let Some(bluetooth) = &self.bluetooth {
+                    bluetooth.open_pairing(operation, duration);
+                    Vec::new()
+                } else {
+                    vec![Event::BluetoothPairingWindowClosed { operation }]
+                }
             }
             Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")

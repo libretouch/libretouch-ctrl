@@ -18,7 +18,7 @@ User=libretouch-ctrl
 Group=libretouch-ctrl
 # libretouch-display is what the display server's bus policy checks.
 # `video` is gone with the DRM code: the panel is reached over D-Bus now.
-SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display
+SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display libretouch-led
 NoNewPrivileges=true
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -30,6 +30,9 @@ DevicePolicy=closed
 DeviceAllow=char-input r
 DeviceAllow=char-gpiochip rw
 ProtectKernelTunables=true
+# The Bluetooth adapter owns only LED-class attributes whose device-tree
+# function is "bluetooth"; permissions are narrowed further by tmpfiles.
+ReadWritePaths=-/sys/class/leds
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

@@ -46,4 +46,8 @@ pub enum Effect {
     CloseApiPairing {
         operation: OperationId,
     },
+    OpenBluetoothPairing {
+        operation: OperationId,
+        duration: Duration,
+    },
 }

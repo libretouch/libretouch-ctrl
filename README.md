@@ -74,8 +74,11 @@ credentials are generated per device or per session and the mode times out.
 
 ## Bluetooth
 
-The device is discoverable and pairable over Bluetooth. Devices with a display
-show the pairing PIN so it can be compared with the phone's confirmation.
+Bluetooth is not pairable during normal operation. A long press of the
+Aux/Bluetooth key opens a 60-second discoverable and pairable window on every
+device. The Bluetooth LED blinks during that window and, after it closes, is
+solid while a device is connected. Devices with a display also show the
+pairing PIN so it can be compared with the phone's confirmation.
 
 The control daemon registers BlueZ's `DisplayYesNo` agent, shows the six-digit
 confirmation passkey, and trusts the phone when BlueZ authorizes its first

@@ -10,6 +10,7 @@ use crate::{
 pub struct Policy {
     pub idle_timeout: Duration,
     pub volume_step: f64,
+    pub bluetooth_pairing_window: Duration,
 }
 
 impl Default for Policy {
@@ -17,6 +18,7 @@ impl Default for Policy {
         Self {
             idle_timeout: Duration::from_mins(15),
             volume_step: 0.05,
+            bluetooth_pairing_window: Duration::from_mins(1),
         }
     }
 }
@@ -79,6 +81,14 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 .is_some_and(|session| session.operation == operation)
             {
                 state.bluetooth_pairing = None;
+                if is_idle(&state) {
+                    arm_idle(&mut state, policy, &mut effects);
+                }
+            }
+        }
+        Event::BluetoothPairingWindowClosed { operation } => {
+            if state.bluetooth_pairing_window == Some(operation) {
+                state.bluetooth_pairing_window = None;
                 if is_idle(&state) {
                     arm_idle(&mut state, policy, &mut effects);
                 }
@@ -366,6 +376,9 @@ fn handle_command(
             cancel_idle(state, effects);
             effects.push(Effect::OpenApiPairing { operation });
         }
+        Command::BeginBluetoothPairing => {
+            begin_bluetooth_pairing(state, origin, policy, effects);
+        }
         Command::CancelForeground => {
             if close_pairing(state, effects) && is_idle(state) {
                 arm_idle(state, policy, effects);
@@ -373,6 +386,24 @@ fn handle_command(
         }
         Command::SelectSource(_) => {}
     }
+}
+
+fn begin_bluetooth_pairing(
+    state: &mut DeviceState,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) {
+    if !matches!(origin, CommandOrigin::Keypad) {
+        return;
+    }
+    let operation = state.allocate_operation();
+    state.bluetooth_pairing_window = Some(operation);
+    cancel_idle(state, effects);
+    effects.push(Effect::OpenBluetoothPairing {
+        operation,
+        duration: policy.bluetooth_pairing_window,
+    });
 }
 
 fn close_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {
@@ -458,6 +489,7 @@ fn is_idle(state: &DeviceState) -> bool {
         )
         && state.pairing.is_none()
         && state.bluetooth_pairing.is_none()
+        && state.bluetooth_pairing_window.is_none()
 }
 
 fn reconcile_idle(
@@ -500,6 +532,7 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.presets == right.presets
         && left.pairing == right.pairing
         && left.bluetooth_pairing == right.bluetooth_pairing
+        && left.bluetooth_pairing_window == right.bluetooth_pairing_window
         && left.degraded == right.degraded
 }
 

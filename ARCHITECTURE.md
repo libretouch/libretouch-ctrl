@@ -49,7 +49,7 @@ service remain separate processes.
 | Wi-Fi authentication | `wpa_supplicant` | Starts bounded provisioning operations and observes results |
 | Address configuration | `systemd-networkd` | Observes connectivity; does not become a network manager |
 | Bluetooth audio and connected devices | Batahola Bluetooth plugin and BlueZ | Observes the source through Batahola |
-| Bluetooth pairing confirmation | `libretouch-ctrl` BlueZ agent | Shows the passkey and authorizes the paired phone |
+| Bluetooth pairing window, confirmation, and LED | `libretouch-ctrl` BlueZ agent | Opens on physical long press, shows the passkey, authorizes the phone, and drives indication |
 | Firmware partition writes and slot validation | Dedicated updater/installer | Checks policy, reports progress, and invokes the updater over local IPC |
 | Remote-control authentication and API | libretouch-ctrl | Terminates TLS and authorizes clients |
 
@@ -270,7 +270,11 @@ libretouch-ctrl registers one `DisplayYesNo` agent directly with BlueZ. It
 shows the six-digit passkey through the normal serialized display state,
 authorizes the paired phone, and marks it trusted when BlueZ requests the
 first service connection. Registration retries across controller and
-bluetoothd startup races. The Batahola Bluetooth plugin registers no agent;
+bluetoothd startup races. The adapter is otherwise neither discoverable nor
+pairable: a long press of the physical Aux/Bluetooth key opens both properties
+for exactly 60 seconds on display and headless products. Bluetooth-function
+LEDs blink during the window, remain solid while any device is connected, and
+are off otherwise. The Batahola Bluetooth plugin registers no agent;
 it keeps transport knowledge by watching connected devices and mapping their
 PipeWire nodes into sources.
 

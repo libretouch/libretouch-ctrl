@@ -19,6 +19,7 @@ enum Action {
     SelectSource(String),
     Preset(PresetSlot),
     BeginApiPairing,
+    BeginBluetoothPairing,
     CancelForeground,
     FeedbackDown,
     FeedbackUp,
@@ -35,6 +36,7 @@ impl Action {
             Self::SelectSource(source) => Command::SelectSource(source.clone()),
             Self::Preset(slot) => Command::SelectPreset(*slot),
             Self::BeginApiPairing => Command::BeginApiPairing,
+            Self::BeginBluetoothPairing => Command::BeginBluetoothPairing,
             // Feedback remains reserved until Batahola defines a rating command. Treat it as
             // foreground cancellation so it can still dismiss a modal screen such as pairing.
             Self::CancelForeground | Self::FeedbackDown | Self::FeedbackUp => {
@@ -500,6 +502,7 @@ fn parse_action(action: &str) -> Result<Action, String> {
         "volume_up" => Ok(Action::Volume(VolumeDirection::Up)),
         "volume_down" => Ok(Action::Volume(VolumeDirection::Down)),
         "begin_api_pairing" => Ok(Action::BeginApiPairing),
+        "begin_bluetooth_pairing" => Ok(Action::BeginBluetoothPairing),
         "cancel_foreground" => Ok(Action::CancelForeground),
         "feedback_down" => Ok(Action::FeedbackDown),
         "feedback_up" => Ok(Action::FeedbackUp),
@@ -563,6 +566,9 @@ mod tests {
         config
             .long_press_map
             .insert("KEY_MODE".into(), "begin_api_pairing".into());
+        config
+            .long_press_map
+            .insert("KEY_AUX".into(), "begin_bluetooth_pairing".into());
         config.chords.push(InputChordConfig {
             keys: vec!["KEY_PROG1".into(), "KEY_PROG2".into()],
             action: "cancel_foreground".into(),
@@ -597,6 +603,22 @@ mod tests {
         assert!(
             input
                 .event(KeyCode::KEY_MODE, KeyTransition::Release, now)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn aux_long_press_opens_bluetooth_pairing_without_selecting_aux() {
+        let now = Instant::now();
+        let mut input = interpreter();
+        input.event(KeyCode::KEY_AUX, KeyTransition::Press, now);
+        assert_eq!(
+            input.fire_long_presses(now + Duration::from_millis(800)),
+            vec![Action::BeginBluetoothPairing]
+        );
+        assert!(
+            input
+                .event(KeyCode::KEY_AUX, KeyTransition::Release, now)
                 .is_empty()
         );
     }

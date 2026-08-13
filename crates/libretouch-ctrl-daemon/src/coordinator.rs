@@ -190,6 +190,7 @@ mod tests {
             Policy {
                 idle_timeout: Duration::from_mins(1),
                 volume_step: 0.05,
+                bluetooth_pairing_window: Duration::from_mins(1),
             },
             ports.clone(),
         );

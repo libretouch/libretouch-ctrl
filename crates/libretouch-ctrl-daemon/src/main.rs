@@ -95,6 +95,10 @@ async fn main() -> Result<()> {
             config.display.enabled,
         )
     });
+    let bluetooth = config
+        .bluetooth
+        .enabled
+        .then(|| bluetooth::BluetoothManager::new(config.bluetooth.clone()));
     let (coordinator, task) = coordinator::spawn(
         128,
         config.policy(),
@@ -104,10 +108,11 @@ async fn main() -> Result<()> {
             display: config.display.enabled.then_some(display_queue.clone()),
             persistence: persistence.clone(),
             pairing: pairing.clone(),
+            bluetooth: bluetooth.clone(),
         }),
     );
-    if config.bluetooth.enabled {
-        bluetooth::spawn(config.bluetooth.clone(), coordinator.clone());
+    if let Some(bluetooth) = &bluetooth {
+        bluetooth.attach_coordinator(coordinator.clone());
     }
     if let Some(pairing) = &pairing {
         pairing.attach_coordinator(coordinator.clone());

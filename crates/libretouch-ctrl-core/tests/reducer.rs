@@ -10,6 +10,7 @@ fn policy() -> Policy {
     Policy {
         idle_timeout: Duration::from_secs(30),
         volume_step: 0.1,
+        bluetooth_pairing_window: Duration::from_mins(1),
     }
 }
 
@@ -112,6 +113,35 @@ fn bluetooth_passkey_closes_only_its_current_operation() {
         policy(),
     );
     assert!(closed.state.bluetooth_pairing.is_none());
+}
+
+#[test]
+fn only_a_physical_keypad_command_opens_the_sixty_second_bluetooth_window() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Keypad,
+    );
+    let operation = opened.state.bluetooth_pairing_window.unwrap();
+    assert!(opened.effects.contains(&Effect::OpenBluetoothPairing {
+        operation,
+        duration: Duration::from_mins(1),
+    }));
+
+    let remote = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Ir,
+    );
+    assert!(remote.state.bluetooth_pairing_window.is_none());
+    assert!(remote.effects.is_empty());
+
+    let closed = reduce(
+        opened.state,
+        Event::BluetoothPairingWindowClosed { operation },
+        policy(),
+    );
+    assert!(closed.state.bluetooth_pairing_window.is_none());
 }
 
 #[test]

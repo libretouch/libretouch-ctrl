@@ -19,6 +19,7 @@ pub enum Command {
     AssignPreset { slot: PresetSlot, preset: Preset },
     ClearPreset(PresetSlot),
     BeginApiPairing,
+    BeginBluetoothPairing,
     CancelForeground,
 }
 

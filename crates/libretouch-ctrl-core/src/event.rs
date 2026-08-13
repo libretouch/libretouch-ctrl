@@ -45,6 +45,9 @@ pub enum Event {
     BluetoothPairingClosed {
         operation: OperationId,
     },
+    BluetoothPairingWindowClosed {
+        operation: OperationId,
+    },
     PlaybackObserved(PlaybackMirror),
     SourcePluginActivated,
     Activity,
