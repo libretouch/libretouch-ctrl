@@ -74,9 +74,13 @@ credentials are generated per device or per session and the mode times out.
 
 ## Bluetooth
 
-On press of a specific key combination, the device will be discoverable and
-pairable via bluetooth for a configurable amount of time. Devices with display
-use the display to show a pairing PIN.
+The device is discoverable and pairable over Bluetooth. Devices with a display
+show the pairing PIN so it can be compared with the phone's confirmation.
+
+The control daemon registers BlueZ's `DisplayYesNo` agent, shows the six-digit
+confirmation passkey, and trusts the phone when BlueZ authorizes its first
+service connection. Batahola remains responsible for the Bluetooth audio
+source and PipeWire routing; it is not a second pairing agent.
 
 ## Presets
 

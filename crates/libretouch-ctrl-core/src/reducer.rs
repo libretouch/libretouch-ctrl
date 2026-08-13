@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use crate::{
-    AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, Command, CommandOrigin,
-    DegradedReason, DeviceState, Effect, Event, OperatingMode, PlaybackStatus, Subsystem,
-    VolumeDirection, WakeCause,
+    AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, BluetoothPairingSession,
+    Command, CommandOrigin, DegradedReason, DeviceState, Effect, Event, OperatingMode,
+    PlaybackStatus, Subsystem, VolumeDirection, WakeCause,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +63,22 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 .is_some_and(|session| session.operation == operation)
             {
                 state.pairing = None;
+                if is_idle(&state) {
+                    arm_idle(&mut state, policy, &mut effects);
+                }
+            }
+        }
+        Event::BluetoothPairingOpened { operation, passkey } => {
+            state.bluetooth_pairing = Some(BluetoothPairingSession { operation, passkey });
+            cancel_idle(&mut state, &mut effects);
+        }
+        Event::BluetoothPairingClosed { operation } => {
+            if state
+                .bluetooth_pairing
+                .as_ref()
+                .is_some_and(|session| session.operation == operation)
+            {
+                state.bluetooth_pairing = None;
                 if is_idle(&state) {
                     arm_idle(&mut state, policy, &mut effects);
                 }
@@ -441,6 +457,7 @@ fn is_idle(state: &DeviceState) -> bool {
             PlaybackStatus::Stopped | PlaybackStatus::Paused
         )
         && state.pairing.is_none()
+        && state.bluetooth_pairing.is_none()
 }
 
 fn reconcile_idle(
@@ -482,6 +499,7 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.display == right.display
         && left.presets == right.presets
         && left.pairing == right.pairing
+        && left.bluetooth_pairing == right.bluetooth_pairing
         && left.degraded == right.degraded
 }
 

@@ -135,6 +135,7 @@ fn valid_bounded(value: &str, maximum: usize) -> bool {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum Subsystem {
     Batahola,
+    Bluetooth,
     Input,
     Amplifier,
     AmplifierFault,
@@ -191,6 +192,13 @@ pub struct ApiPairingSession {
     pub certificate_fingerprint: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BluetoothPairingSession {
+    pub operation: OperationId,
+    #[serde(skip_serializing, default = "default_pairing_code")]
+    pub passkey: PairingCode,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub revision: u64,
@@ -201,6 +209,8 @@ pub struct DeviceState {
     pub display: DisplayState,
     pub presets: [Option<Preset>; 6],
     pub pairing: Option<ApiPairingSession>,
+    #[serde(skip_serializing, default)]
+    pub bluetooth_pairing: Option<BluetoothPairingSession>,
     pub degraded: BTreeMap<Subsystem, DegradedReason>,
     pub idle_generation: u64,
     pub idle_armed: bool,
@@ -226,6 +236,7 @@ impl Default for DeviceState {
             display: DisplayState::Unknown,
             presets: std::array::from_fn(|_| None),
             pairing: None,
+            bluetooth_pairing: None,
             degraded: BTreeMap::new(),
             idle_generation: 0,
             idle_armed: false,

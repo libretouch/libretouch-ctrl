@@ -8,6 +8,12 @@ command_timeout_milliseconds = 2000
 reconnect_initial_milliseconds = 250
 reconnect_max_seconds = 30
 
+[bluetooth]
+enabled = true
+reconnect_initial_milliseconds = 250
+reconnect_max_seconds = 30
+passkey_display_seconds = 60
+
 [input]
 enabled = true
 scan_interval_milliseconds = 1000

@@ -74,6 +74,47 @@ fn startup_snapshot_reconciles_active_and_amplifier() {
 }
 
 #[test]
+fn bluetooth_passkey_closes_only_its_current_operation() {
+    let passkey = libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap();
+    let result = reduce(
+        active(PlaybackStatus::Stopped),
+        Event::BluetoothPairingOpened {
+            operation: OperationId(17),
+            passkey,
+        },
+        policy(),
+    );
+    assert_eq!(
+        result
+            .state
+            .bluetooth_pairing
+            .as_ref()
+            .unwrap()
+            .passkey
+            .expose(),
+        "123456"
+    );
+
+    let stale = reduce(
+        result.state,
+        Event::BluetoothPairingClosed {
+            operation: OperationId(16),
+        },
+        policy(),
+    );
+    assert!(stale.state.bluetooth_pairing.is_some());
+
+    let closed = reduce(
+        stale.state,
+        Event::BluetoothPairingClosed {
+            operation: OperationId(17),
+        },
+        policy(),
+    );
+    assert!(closed.state.bluetooth_pairing.is_none());
+}
+
+#[test]
 fn standby_waits_for_command_snapshot_then_amplifier() {
     let result = command(
         active(PlaybackStatus::Playing),

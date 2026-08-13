@@ -48,7 +48,8 @@ service remain separate processes.
 | On-device UI and display ownership | libretouch-ctrl | Renders the current scene through DRM/KMS |
 | Wi-Fi authentication | `wpa_supplicant` | Starts bounded provisioning operations and observes results |
 | Address configuration | `systemd-networkd` | Observes connectivity; does not become a network manager |
-| Bluetooth audio, pairing agent, and paired devices | Batahola Bluetooth plugin and BlueZ | Requests plugin actions and displays plugin events |
+| Bluetooth audio and connected devices | Batahola Bluetooth plugin and BlueZ | Observes the source through Batahola |
+| Bluetooth pairing confirmation | `libretouch-ctrl` BlueZ agent | Shows the passkey and authorizes the paired phone |
 | Firmware partition writes and slot validation | Dedicated updater/installer | Checks policy, reports progress, and invokes the updater over local IPC |
 | Remote-control authentication and API | libretouch-ctrl | Terminates TLS and authorizes clients |
 
@@ -189,9 +190,8 @@ Several documented Batahola additions are dependencies for later features:
 
 1. a control-only SDK registration path, so the plugin can register for
    diagnostics without pretending to be a source;
-2. generic source actions for thumbs up/down and for asking the Bluetooth
-   plugin to enter pairing mode;
-3. opaque plugin events for pairing PINs, connection notices, and errors;
+2. generic source actions for thumbs up/down;
+3. opaque plugin events for connection notices and errors;
 4. a driven position signal for progress display.
 
 There is also one current standby correctness gap: plugin-initiated activation
@@ -205,8 +205,9 @@ activation cause to `UserSelected`.
 Until control-only registration exists, the daemon can operate as an
 unregistered `Control1` client in the `batahola-control` group. Registration is
 diagnostic, not a prerequisite for receiving broadcast state changes. The
-generic action and event gaps must not be worked around by having
-libretouch-ctrl register a second BlueZ agent.
+Bluetooth plugin does not register a BlueZ agent. Pairing confirmation is an
+appliance-policy and display concern, so libretouch-ctrl is the one agent; the
+plugin remains a watcher of connected audio devices.
 
 The bundled Batahola HTTP-control plugin is not enabled on a libretouch image;
 libretouch-ctrl is the appliance API and having two network control planes
@@ -265,10 +266,13 @@ session. A shared hard-coded AP password is not an acceptable secret. All
 provisioning modes time out and restore the previous client configuration
 after failure or cancellation.
 
-The Batahola Bluetooth plugin remains the only BlueZ pairing agent. Once the
-generic actions and plugin-event channel exist, libretouch-ctrl invokes its
-pairing action and presents its PIN/confirmation event. This avoids competing
-agents and keeps Bluetooth transport knowledge with the Bluetooth plugin.
+libretouch-ctrl registers one `DisplayYesNo` agent directly with BlueZ. It
+shows the six-digit passkey through the normal serialized display state,
+authorizes the paired phone, and marks it trusted when BlueZ requests the
+first service connection. Registration retries across controller and
+bluetoothd startup races. The Batahola Bluetooth plugin registers no agent;
+it keeps transport knowledge by watching connected devices and mapping their
+PipeWire nodes into sources.
 
 ## Presets and settings
 

@@ -3,6 +3,7 @@
 mod amplifier;
 mod api;
 mod batahola;
+mod bluetooth;
 mod config;
 mod coordinator;
 mod display;
@@ -105,6 +106,9 @@ async fn main() -> Result<()> {
             pairing: pairing.clone(),
         }),
     );
+    if config.bluetooth.enabled {
+        bluetooth::spawn(config.bluetooth.clone(), coordinator.clone());
+    }
     if let Some(pairing) = &pairing {
         pairing.attach_coordinator(coordinator.clone());
     }
@@ -177,11 +181,7 @@ async fn main() -> Result<()> {
     }
     if config.display.enabled {
         display_queue.enqueue(coordinator.subscribe().borrow().clone());
-        display::spawn(
-            &config.display,
-            display_receiver,
-            coordinator.clone(),
-        );
+        display::spawn(&config.display, display_receiver, coordinator.clone());
     }
     if config.api.enabled {
         if let (Some(identity), Some(pairing)) = (identity, pairing) {

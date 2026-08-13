@@ -15,6 +15,8 @@ pub struct Config {
     #[serde(default)]
     pub batahola: BataholaConfig,
     #[serde(default)]
+    pub bluetooth: BluetoothConfig,
+    #[serde(default)]
     pub input: InputConfig,
     #[serde(default)]
     pub amplifier: AmplifierConfig,
@@ -24,6 +26,26 @@ pub struct Config {
     pub persistence: PersistenceConfig,
     #[serde(default)]
     pub api: ApiConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BluetoothConfig {
+    pub enabled: bool,
+    pub reconnect_initial_milliseconds: u64,
+    pub reconnect_max_seconds: u64,
+    pub passkey_display_seconds: u64,
+}
+
+impl Default for BluetoothConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            reconnect_initial_milliseconds: 250,
+            reconnect_max_seconds: 30,
+            passkey_display_seconds: 60,
+        }
+    }
 }
 
 impl Default for Config {
@@ -342,6 +364,18 @@ impl Config {
                 "Batahola reconnect delays must be greater than zero".into(),
             ));
         }
+        if self.bluetooth.reconnect_initial_milliseconds == 0
+            || self.bluetooth.reconnect_max_seconds == 0
+        {
+            return Err(ConfigError::Validate(
+                "Bluetooth reconnect delays must be greater than zero".into(),
+            ));
+        }
+        if !(15..=300).contains(&self.bluetooth.passkey_display_seconds) {
+            return Err(ConfigError::Validate(
+                "bluetooth.passkey_display_seconds must be in 15..=300".into(),
+            ));
+        }
         if self.amplifier.enabled && self.amplifier.standby_line.trim().is_empty() {
             return Err(ConfigError::Validate(
                 "amplifier.standby_line must be a non-empty line name".into(),
@@ -449,6 +483,7 @@ mod tests {
     fn defaults_are_conservative() {
         let config: Config = toml::from_str("").unwrap();
         assert!(!config.input.enabled);
+        assert!(!config.bluetooth.enabled);
         assert!(!config.amplifier.enabled);
         assert!(!config.display.enabled);
         assert!(!config.api.enabled);
@@ -467,6 +502,7 @@ mod tests {
         let config: Config = toml::from_str(source).unwrap();
         config.validate().unwrap();
         assert_eq!(config.amplifier.standby_line, "ampstby");
+        assert!(config.bluetooth.enabled);
     }
 
     #[test]

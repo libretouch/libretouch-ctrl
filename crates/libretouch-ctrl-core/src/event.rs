@@ -38,6 +38,13 @@ pub enum Event {
     ApiPairingClosed {
         operation: OperationId,
     },
+    BluetoothPairingOpened {
+        operation: OperationId,
+        passkey: PairingCode,
+    },
+    BluetoothPairingClosed {
+        operation: OperationId,
+    },
     PlaybackObserved(PlaybackMirror),
     SourcePluginActivated,
     Activity,
