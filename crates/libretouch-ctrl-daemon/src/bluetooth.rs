@@ -23,6 +23,7 @@ use crate::coordinator::CoordinatorHandle;
 
 const AGENT_PATH: &str = "/org/libretouch/BluetoothAgent";
 const ADAPTER_PATH: &str = "/org/bluez/hci0";
+const ADAPTER_PATH_FILE: &str = "/run/libretouch-bluetooth/adapter-path";
 const BLUEZ_SERVICE: &str = "org.bluez";
 const CAPABILITY: &str = "DisplayYesNo";
 const DEVICE_INTERFACE: &str = "org.bluez.Device1";
@@ -421,8 +422,9 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .path("/")?
         .build()
         .await?;
+    let adapter_path = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
     let adapter = AdapterProxy::builder(&connection)
-        .path(ADAPTER_PATH)?
+        .path(adapter_path.clone())?
         .build()
         .await?;
     let _ = coordinator
@@ -433,6 +435,7 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .await;
     tracing::info!(
         capability = CAPABILITY,
+        adapter = %adapter_path,
         "Bluetooth pairing agent registered"
     );
 
@@ -483,6 +486,26 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
                 .await?;
         }
     }
+}
+
+fn selected_adapter_path(path: &Path) -> OwnedObjectPath {
+    adapter_path_from(std::fs::read_to_string(path).ok().as_deref())
+}
+
+fn adapter_path_from(contents: Option<&str>) -> OwnedObjectPath {
+    contents
+        .and_then(|value| OwnedObjectPath::try_from(value.trim().to_owned()).ok())
+        .filter(is_adapter_path)
+        .unwrap_or_else(|| {
+            OwnedObjectPath::try_from(ADAPTER_PATH.to_owned())
+                .expect("the fallback Bluetooth adapter path is valid")
+        })
+}
+
+fn is_adapter_path(path: &OwnedObjectPath) -> bool {
+    path.as_str()
+        .strip_prefix("/org/bluez/hci")
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 async fn set_pairing_properties(adapter: &AdapterProxy<'_>, enabled: bool) -> zbus::Result<()> {
@@ -581,6 +604,26 @@ fn discover_leds(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_adapter_path_accepts_a_bluez_controller() {
+        assert_eq!(
+            adapter_path_from(Some("/org/bluez/hci1\n")).as_str(),
+            "/org/bluez/hci1"
+        );
+    }
+
+    #[test]
+    fn selected_adapter_path_falls_back_for_missing_or_invalid_values() {
+        for contents in [
+            None,
+            Some(""),
+            Some("/org/bluez/hci"),
+            Some("/org/bluez/device0"),
+        ] {
+            assert_eq!(adapter_path_from(contents).as_str(), ADAPTER_PATH);
+        }
+    }
 
     #[test]
     fn only_bluetooth_function_leds_blink_and_then_stay_solid() {
