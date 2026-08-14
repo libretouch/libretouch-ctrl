@@ -51,7 +51,8 @@ impl EffectDispatcher for NoopPorts {
             | Effect::Persist(_)
             | Effect::OpenApiPairing { .. }
             | Effect::CloseApiPairing { .. }
-            | Effect::OpenBluetoothPairing { .. } => Vec::new(),
+            | Effect::OpenBluetoothPairing { .. }
+            | Effect::CloseBluetoothPairing { .. } => Vec::new(),
             Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")
             }
@@ -153,6 +154,12 @@ impl EffectDispatcher for Ports {
                 } else {
                     vec![Event::BluetoothPairingWindowClosed { operation }]
                 }
+            }
+            Effect::CloseBluetoothPairing { operation } => {
+                if let Some(bluetooth) = &self.bluetooth {
+                    bluetooth.close_pairing(operation).await;
+                }
+                Vec::new()
             }
             Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")

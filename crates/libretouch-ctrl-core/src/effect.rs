@@ -50,4 +50,7 @@ pub enum Effect {
         operation: OperationId,
         duration: Duration,
     },
+    CloseBluetoothPairing {
+        operation: OperationId,
+    },
 }

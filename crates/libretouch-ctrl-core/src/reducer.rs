@@ -89,6 +89,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         Event::BluetoothPairingWindowClosed { operation } => {
             if state.bluetooth_pairing_window == Some(operation) {
                 state.bluetooth_pairing_window = None;
+                state.bluetooth_pairing = None;
                 if is_idle(&state) {
                     arm_idle(&mut state, policy, &mut effects);
                 }
@@ -285,14 +286,12 @@ fn handle_command(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
-    if state.pairing.is_some() && matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
-        close_pairing(state, effects);
-        if !matches!(command, Command::TogglePower) {
-            if is_idle(state) {
-                arm_idle(state, policy, effects);
-            }
-            return;
-        }
+    if dismiss_api_pairing_for_physical_command(state, &command, origin, policy, effects) {
+        return;
+    }
+
+    if dismiss_bluetooth_pairing_for_physical_command(state, &command, origin, policy, effects) {
+        return;
     }
 
     match command {
@@ -388,6 +387,50 @@ fn handle_command(
     }
 }
 
+fn dismiss_api_pairing_for_physical_command(
+    state: &mut DeviceState,
+    command: &Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    if state.pairing.is_none() || !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
+        return false;
+    }
+    close_pairing(state, effects);
+    if matches!(command, Command::TogglePower) {
+        return false;
+    }
+    if is_idle(state) {
+        arm_idle(state, policy, effects);
+    }
+    true
+}
+
+fn dismiss_bluetooth_pairing_for_physical_command(
+    state: &mut DeviceState,
+    command: &Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir)
+        || matches!(command, Command::BeginBluetoothPairing)
+        || (state.bluetooth_pairing_window.is_none() && state.bluetooth_pairing.is_none())
+    {
+        return false;
+    }
+
+    close_bluetooth_pairing(state, effects);
+    if matches!(command, Command::TogglePower) {
+        return false;
+    }
+    if is_idle(state) {
+        arm_idle(state, policy, effects);
+    }
+    true
+}
+
 fn begin_bluetooth_pairing(
     state: &mut DeviceState,
     origin: &CommandOrigin,
@@ -397,6 +440,7 @@ fn begin_bluetooth_pairing(
     if !matches!(origin, CommandOrigin::Keypad) {
         return;
     }
+    close_bluetooth_pairing(state, effects);
     let operation = state.allocate_operation();
     state.bluetooth_pairing_window = Some(operation);
     cancel_idle(state, effects);
@@ -404,6 +448,15 @@ fn begin_bluetooth_pairing(
         operation,
         duration: policy.bluetooth_pairing_window,
     });
+}
+
+fn close_bluetooth_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {
+    let had_pairing = state.bluetooth_pairing.take().is_some();
+    let Some(operation) = state.bluetooth_pairing_window.take() else {
+        return had_pairing;
+    };
+    effects.push(Effect::CloseBluetoothPairing { operation });
+    true
 }
 
 fn close_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {

@@ -564,12 +564,12 @@ mod tests {
             operation: libretouch_ctrl_core::OperationId(10),
             passkey: libretouch_ctrl_core::PairingCode::new("654321".into()).unwrap(),
         });
+        state.bluetooth_pairing_window = Some(libretouch_ctrl_core::OperationId(11));
         assert_eq!(
             view_lines(&DisplayView::from_state(&state)),
             vec!["BLUETOOTH PAIR", "", "CODE 654321", "", "Confirm on phone"]
         );
         state.bluetooth_pairing = None;
-        state.bluetooth_pairing_window = Some(libretouch_ctrl_core::OperationId(11));
         assert_eq!(
             view_lines(&DisplayView::from_state(&state)),
             vec!["BLUETOOTH PAIR", "", "Ready to pair", "", "60 seconds"]

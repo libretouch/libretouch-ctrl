@@ -137,11 +137,71 @@ fn only_a_physical_keypad_command_opens_the_sixty_second_bluetooth_window() {
     assert!(remote.effects.is_empty());
 
     let closed = reduce(
-        opened.state,
+        DeviceState {
+            bluetooth_pairing: Some(libretouch_ctrl_core::BluetoothPairingSession {
+                operation: OperationId(99),
+                passkey: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
+            }),
+            ..opened.state
+        },
         Event::BluetoothPairingWindowClosed { operation },
         policy(),
     );
     assert!(closed.state.bluetooth_pairing_window.is_none());
+    assert!(closed.state.bluetooth_pairing.is_none());
+}
+
+#[test]
+fn physical_non_power_key_closes_bluetooth_window_without_running_its_action() {
+    let opened = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Keypad,
+    );
+    let operation = opened.state.bluetooth_pairing_window.unwrap();
+    let cancelled = command(
+        opened.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Keypad,
+    );
+
+    assert!(cancelled.state.bluetooth_pairing_window.is_none());
+    assert!(
+        cancelled
+            .effects
+            .contains(&Effect::CloseBluetoothPairing { operation })
+    );
+    assert!(
+        !cancelled
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))))
+    );
+}
+
+#[test]
+fn repeated_bluetooth_long_press_restarts_the_window() {
+    let first = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Keypad,
+    );
+    let first_operation = first.state.bluetooth_pairing_window.unwrap();
+    let second = command(
+        first.state,
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Keypad,
+    );
+    let second_operation = second.state.bluetooth_pairing_window.unwrap();
+
+    assert_ne!(first_operation, second_operation);
+    assert!(second.effects.contains(&Effect::CloseBluetoothPairing {
+        operation: first_operation,
+    }));
+    assert!(second.effects.contains(&Effect::OpenBluetoothPairing {
+        operation: second_operation,
+        duration: Duration::from_mins(1),
+    }));
 }
 
 #[test]
