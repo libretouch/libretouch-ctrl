@@ -695,6 +695,52 @@ fn volumes_are_finite_and_clamped_at_core_boundary() {
 }
 
 #[test]
+fn repeated_volume_adjustments_accumulate_before_io_completes() {
+    let first = command(
+        active(PlaybackStatus::Playing),
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Keypad,
+    );
+    let second = command(
+        first.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Keypad,
+    );
+
+    assert!((second.state.playback.volume - 0.7).abs() < f64::EPSILON);
+    assert!(
+        second
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::SetVolume(0.7)))
+    );
+}
+
+#[test]
+fn stale_volume_reflections_do_not_overwrite_the_newest_local_target() {
+    let first = command(
+        active(PlaybackStatus::Playing),
+        Command::SetVolume(0.2),
+        CommandOrigin::Keypad,
+    );
+    let second = command(first.state, Command::SetVolume(0.3), CommandOrigin::Keypad);
+    let mut stale = second.state.playback.clone();
+    stale.volume = 0.2;
+    let reflected = reduce(second.state, Event::PlaybackObserved(stale), policy());
+
+    assert!((reflected.state.playback.volume - 0.3).abs() < f64::EPSILON);
+    assert!(reflected.state.pending_volume.is_some());
+
+    let mut acknowledged = reflected.state.playback.clone();
+    acknowledged.volume = 38.0 / 127.0;
+    let acknowledged = reduce(
+        reflected.state,
+        Event::PlaybackObserved(acknowledged),
+        policy(),
+    );
+    assert!(acknowledged.state.pending_volume.is_none());
+}
+
+#[test]
 fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
     let preset = Preset {
         source_id: "missing-source".into(),

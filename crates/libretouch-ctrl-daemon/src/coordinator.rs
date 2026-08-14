@@ -1,6 +1,9 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 
-use libretouch_ctrl_core::{Command, CommandOrigin, DeviceState, Effect, Event, Policy, reduce};
+use libretouch_ctrl_core::{
+    BataholaCommand, Command, CommandOrigin, DeviceState, Effect, Event, Policy, reduce,
+};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -83,38 +86,17 @@ pub fn spawn(
     );
     let (sender, mut receiver) = mpsc::channel::<Envelope>(queue_capacity);
     let (state_sender, state) = watch::channel(DeviceState::default());
-    let (effect_sender, mut effect_receiver) = mpsc::channel::<Effect>(queue_capacity);
-    let (shutdown_sender, mut shutdown_receiver) = watch::channel(false);
+    let (effect_sender, effect_receiver) = mpsc::channel::<Effect>(queue_capacity);
+    let (shutdown_sender, shutdown_receiver) = watch::channel(false);
     let result_sender = sender.clone();
     let state_receiver = state.clone();
-    let effect_task = tokio::spawn(async move {
-        while let Some(effect) = effect_receiver.recv().await {
-            // The state snapshot is attached by the coordinator, which remains
-            // the sole authority for render content.
-            let state = state_receiver.borrow().clone();
-            for event in dispatcher.execute(effect, state).await {
-                if *shutdown_receiver.borrow() {
-                    break;
-                }
-                let envelope = Envelope {
-                    event: Some(event),
-                    acknowledgement: None,
-                };
-                tokio::select! {
-                    result = result_sender.send(envelope) => {
-                        if result.is_err() {
-                            return;
-                        }
-                    }
-                    changed = shutdown_receiver.changed() => {
-                        if changed.is_err() || *shutdown_receiver.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    });
+    let effect_task = tokio::spawn(run_effects(
+        effect_receiver,
+        dispatcher,
+        state_receiver,
+        result_sender,
+        shutdown_receiver.clone(),
+    ));
 
     let coordinator_sender = sender.clone();
     let task = tokio::spawn(async move {
@@ -169,8 +151,85 @@ pub fn spawn(
     (CoordinatorHandle { sender, state }, task)
 }
 
+async fn run_effects(
+    mut receiver: mpsc::Receiver<Effect>,
+    dispatcher: Arc<dyn EffectDispatcher>,
+    state: watch::Receiver<DeviceState>,
+    result_sender: mpsc::Sender<Envelope>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut pending = VecDeque::new();
+    loop {
+        let Some(mut effect) = (if let Some(effect) = pending.pop_front() {
+            Some(effect)
+        } else {
+            receiver.recv().await
+        }) else {
+            break;
+        };
+        if is_volume_or_render_effect(&effect) && pending.is_empty() {
+            let mut latest_volume = is_volume_effect(&effect).then_some(effect.clone());
+            let mut render = matches!(effect, Effect::Render);
+            while let Ok(next) = receiver.try_recv() {
+                if is_volume_effect(&next) {
+                    latest_volume = Some(next);
+                } else if matches!(next, Effect::Render) {
+                    render = true;
+                } else {
+                    if render {
+                        pending.push_back(Effect::Render);
+                    }
+                    pending.push_back(next);
+                    break;
+                }
+            }
+            if let Some(volume) = latest_volume {
+                effect = volume;
+                if render && !matches!(pending.front(), Some(Effect::Render)) {
+                    pending.push_front(Effect::Render);
+                }
+            } else {
+                effect = Effect::Render;
+            }
+        }
+        // The state snapshot is attached by the coordinator, which remains
+        // the sole authority for render content.
+        let snapshot = state.borrow().clone();
+        for event in dispatcher.execute(effect, snapshot).await {
+            if *shutdown.borrow() {
+                break;
+            }
+            let envelope = Envelope {
+                event: Some(event),
+                acknowledgement: None,
+            };
+            tokio::select! {
+                result = result_sender.send(envelope) => {
+                    if result.is_err() {
+                        return;
+                    }
+                }
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_volume_effect(effect: &Effect) -> bool {
+    matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_)))
+}
+
+fn is_volume_or_render_effect(effect: &Effect) -> bool {
+    is_volume_effect(effect) || matches!(effect, Effect::Render)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -287,5 +346,51 @@ mod tests {
         handle.shutdown().await.unwrap();
         task.await.unwrap();
         assert_eq!(dispatcher.completed.load(Ordering::SeqCst), 2);
+    }
+
+    #[derive(Debug, Default)]
+    struct SlowRecordingDispatcher {
+        seen: Mutex<Vec<Effect>>,
+    }
+
+    #[async_trait]
+    impl EffectDispatcher for SlowRecordingDispatcher {
+        async fn execute(&self, effect: Effect, _state: DeviceState) -> Vec<Event> {
+            self.seen.lock().unwrap().push(effect);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_volume_writes_coalesce_to_the_latest_level() {
+        let dispatcher = Arc::new(SlowRecordingDispatcher::default());
+        let (handle, task) = spawn(16, Policy::default(), dispatcher.clone());
+
+        for step in 1..=9 {
+            handle
+                .command(
+                    Command::SetVolume(f64::from(step) / 10.0),
+                    CommandOrigin::Keypad,
+                )
+                .await
+                .unwrap();
+        }
+        handle.shutdown().await.unwrap();
+        task.await.unwrap();
+
+        let seen = dispatcher.seen.lock().unwrap();
+        let volumes = seen
+            .iter()
+            .filter(|effect| is_volume_effect(effect))
+            .collect::<Vec<_>>();
+        assert!(
+            volumes.len() < 9,
+            "intermediate queued writes must be dropped"
+        );
+        assert_eq!(
+            volumes.last().copied(),
+            Some(&Effect::Batahola(BataholaCommand::SetVolume(0.9)))
+        );
     }
 }

@@ -97,6 +97,21 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         }
         Event::PlaybackObserved(mut playback) => {
             playback.normalize();
+            if let Some((source, desired)) = &state.pending_volume {
+                if playback.connected && playback.active_source.as_ref() == source.as_ref() {
+                    // BlueZ quantizes AVRCP absolute volume to 0..=127. Keep
+                    // the newest local target while older writes are still
+                    // reflected through Batahola, then release it when the
+                    // quantized acknowledgement reaches that target.
+                    if (playback.volume - desired).abs() <= 1.0 / 127.0 {
+                        state.pending_volume = None;
+                    } else {
+                        playback.volume = state.playback.volume;
+                    }
+                } else {
+                    state.pending_volume = None;
+                }
+            }
             let was_idle = is_idle(&state);
             state.playback = playback;
 
@@ -319,9 +334,10 @@ fn handle_command(
         Command::Previous => effects.push(Effect::Batahola(BataholaCommand::Previous)),
         Command::SetVolume(volume) => {
             if volume.is_finite() {
-                effects.push(Effect::Batahola(BataholaCommand::SetVolume(
-                    volume.clamp(0.0, 1.0),
-                )));
+                let volume = volume.clamp(0.0, 1.0);
+                state.playback.volume = volume;
+                state.pending_volume = Some((state.playback.active_source.clone(), volume));
+                effects.push(Effect::Batahola(BataholaCommand::SetVolume(volume)));
             }
         }
         Command::AdjustVolume(direction) => {
@@ -330,9 +346,10 @@ fn handle_command(
             } else {
                 -policy.volume_step
             };
-            effects.push(Effect::Batahola(BataholaCommand::SetVolume(
-                (state.playback.volume + delta).clamp(0.0, 1.0),
-            )));
+            let volume = (state.playback.volume + delta).clamp(0.0, 1.0);
+            state.playback.volume = volume;
+            state.pending_volume = Some((state.playback.active_source.clone(), volume));
+            effects.push(Effect::Batahola(BataholaCommand::SetVolume(volume)));
         }
         Command::SetMuted(muted) => {
             effects.push(Effect::Batahola(BataholaCommand::SetMuted(muted)));

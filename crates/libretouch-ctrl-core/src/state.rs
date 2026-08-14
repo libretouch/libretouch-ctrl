@@ -225,6 +225,8 @@ pub struct DeviceState {
     pub pending_amplifier: Option<(OperationId, bool)>,
     #[serde(skip)]
     pub amplifier_output_state: AmplifierState,
+    #[serde(skip)]
+    pub pending_volume: Option<(Option<String>, f64)>,
 }
 
 impl Default for DeviceState {
@@ -248,6 +250,7 @@ impl Default for DeviceState {
             resume_command_complete: None,
             pending_amplifier: None,
             amplifier_output_state: AmplifierState::Unknown,
+            pending_volume: None,
         }
     }
 }
