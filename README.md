@@ -25,11 +25,12 @@ identify a release revision, so `Cargo.toml` temporarily refers to
 `../../bth/batahola/crates/{batahola-core,batahola-ipc}`. A release build must
 replace those development paths with a pinned, reproducible Batahola revision.
 
-Batahola currently has a known plugin-initiated wake gap: granting an
-activation while suspended does not clear its suspended flag. libretouch-ctrl
-preserves the distinct `PluginInitiated` wake path and deliberately does not
-call `Resume` as a workaround, because that could restore the old source over
-the newly activated one.
+A `PluginInitiated` wake stays a distinct path and deliberately does not call
+`Resume`, which could restore the old source over the newly activated one. It
+also completes on the amplifier alone rather than on Batahola reporting the
+path unsuspended: the source is playing by the time the activation is
+announced, so waiting for that report only risks a device stuck mid-wake —
+one that ignores the power button and never re-arms its idle timer.
 
 Host validation can be run without network access once dependencies are
 cached:

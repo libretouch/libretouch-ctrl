@@ -225,8 +225,16 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                             cause,
                         } if current == operation => {
                             if cause == WakeCause::SourcePlugin {
-                                if !state.playback.suspended {
-                                    state.operating_mode = OperatingMode::Active;
+                                // The source is already playing — the amplifier
+                                // was the only thing standing between it and
+                                // being audible. Waiting on Batahola's
+                                // suspended flag here would hang the wake on a
+                                // report the daemon has already superseded by
+                                // granting the activation.
+                                state.operating_mode = OperatingMode::Active;
+                                state.display = crate::DisplayState::Visible;
+                                if is_idle(&state) {
+                                    arm_idle(&mut state, policy, &mut effects);
                                 }
                             } else {
                                 effects
@@ -539,10 +547,14 @@ fn reconcile_transition(state: &mut DeviceState, effects: &mut Vec<Effect>) {
                 });
             }
         }
+        // A plugin-initiated wake finishes on the amplifier alone, in the
+        // AmplifierSet arm: the source is playing already, so there is no
+        // Resume to wait for. Every other wake asked Batahola to re-acquire
+        // the path and is not done until it says it has.
         OperatingMode::LeavingStandby { operation, cause }
-            if !state.playback.suspended
-                && (cause == WakeCause::SourcePlugin
-                    || state.resume_command_complete == Some(operation)) =>
+            if cause != WakeCause::SourcePlugin
+                && !state.playback.suspended
+                && state.resume_command_complete == Some(operation) =>
         {
             state.operating_mode = OperatingMode::Active;
             state.display = crate::DisplayState::Visible;

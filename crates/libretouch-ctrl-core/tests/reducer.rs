@@ -585,6 +585,94 @@ fn plugin_wake_never_sends_resume_or_play() {
 }
 
 #[test]
+fn plugin_wake_completes_on_the_amplifier_alone() {
+    // Batahola grants a plugin's activation before it gets round to saying the
+    // path is no longer suspended, and an older daemon never says so at all.
+    // Either way the source is playing, so the wake must not hang on that
+    // report — a device stuck mid-wake ignores the power button and never
+    // arms its idle timer again.
+    let mut state = active(PlaybackStatus::Playing);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    state.amplifier = AmplifierState::Standby;
+
+    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let operation = operation(&started.state);
+    let complete = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+
+    assert_eq!(complete.state.operating_mode, OperatingMode::Active);
+    assert_eq!(complete.state.display, DisplayState::Visible);
+}
+
+#[test]
+fn a_device_woken_by_a_plugin_can_be_sent_back_to_standby() {
+    let mut state = active(PlaybackStatus::Playing);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    state.amplifier = AmplifierState::Standby;
+
+    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let operation = operation(&started.state);
+    let woken = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+
+    let standby = command(woken.state, Command::TogglePower, CommandOrigin::Keypad);
+    assert!(matches!(
+        standby.state.operating_mode,
+        OperatingMode::EnteringStandby { .. }
+    ));
+    assert!(
+        standby
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::Pause))
+    );
+}
+
+#[test]
+fn a_plugin_wake_that_finds_nothing_playing_re_arms_the_idle_timer() {
+    // Otherwise a device woken by a source that immediately went quiet would
+    // sit in active mode with the amplifier on until someone touched it.
+    let mut state = active(PlaybackStatus::Stopped);
+    state.operating_mode = OperatingMode::Standby;
+    state.amplifier = AmplifierState::Standby;
+
+    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let operation = operation(&started.state);
+    let complete = reduce(
+        started.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+
+    assert!(complete.state.idle_armed);
+    assert!(
+        complete
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ArmIdleTimer { .. }))
+    );
+}
+
+#[test]
 fn amplifier_wake_failure_remains_in_standby() {
     let mut state = active(PlaybackStatus::Paused);
     state.operating_mode = OperatingMode::Standby;
