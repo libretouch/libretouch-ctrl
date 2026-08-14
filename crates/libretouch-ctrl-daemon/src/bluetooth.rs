@@ -15,7 +15,7 @@ use libretouch_ctrl_core::{
     AdapterStatus, EffectError, Event, OperationId, PairingCode, Subsystem,
 };
 use zbus::fdo;
-use zbus::zvariant::{ObjectPath, OwnedValue};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{Connection, interface};
 
 use crate::config::BluetoothConfig;
@@ -51,6 +51,9 @@ trait Adapter {
 
 #[zbus::proxy(interface = "org.bluez.Device1", default_service = "org.bluez")]
 trait Device {
+    #[zbus(property)]
+    fn paired(&self) -> zbus::Result<bool>;
+
     #[zbus(property)]
     fn set_trusted(&self, trusted: bool) -> zbus::Result<()>;
 }
@@ -186,15 +189,27 @@ impl BluetoothManager {
 struct PairingAgent {
     connection: Connection,
     coordinator: CoordinatorHandle,
-    current: Arc<AtomicU64>,
+    current: Arc<Mutex<Option<DisplayedPairing>>>,
     display_duration: Duration,
     manager: BluetoothManager,
 }
 
+#[derive(Clone, Debug)]
+struct DisplayedPairing {
+    operation: OperationId,
+    device: OwnedObjectPath,
+}
+
 impl PairingAgent {
-    async fn show(&self, passkey: u32) {
+    async fn show(&self, device: ObjectPath<'_>, passkey: u32) {
         let operation = OperationId(NEXT_OPERATION.fetch_add(1, Ordering::Relaxed));
-        self.current.store(operation.0, Ordering::Release);
+        *self
+            .current
+            .lock()
+            .expect("Bluetooth pairing display lock poisoned") = Some(DisplayedPairing {
+            operation,
+            device: device.into(),
+        });
         let passkey = PairingCode::new(format!("{:06}", passkey % 1_000_000))
             .expect("a zero-padded six-digit passkey is valid");
         tracing::info!(
@@ -216,10 +231,21 @@ impl PairingAgent {
         let duration = self.display_duration;
         tokio::spawn(async move {
             tokio::time::sleep(duration).await;
-            if current
-                .compare_exchange(operation.0, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
+            let close = {
+                let mut current = current
+                    .lock()
+                    .expect("Bluetooth pairing display lock poisoned");
+                if current
+                    .as_ref()
+                    .is_some_and(|displayed| displayed.operation == operation)
+                {
+                    *current = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if close {
                 let _ = coordinator
                     .send(Event::BluetoothPairingClosed { operation })
                     .await;
@@ -228,13 +254,40 @@ impl PairingAgent {
     }
 
     async fn clear(&self) {
-        let operation = OperationId(self.current.swap(0, Ordering::AcqRel));
-        if operation.0 != 0 {
+        let displayed = self
+            .current
+            .lock()
+            .expect("Bluetooth pairing display lock poisoned")
+            .take();
+        if let Some(displayed) = displayed {
             let _ = self
                 .coordinator
-                .send(Event::BluetoothPairingClosed { operation })
+                .send(Event::BluetoothPairingClosed {
+                    operation: displayed.operation,
+                })
                 .await;
         }
+    }
+
+    async fn finish_if_paired(&self) -> zbus::Result<()> {
+        let device = self
+            .current
+            .lock()
+            .expect("Bluetooth pairing display lock poisoned")
+            .as_ref()
+            .map(|displayed| displayed.device.clone());
+        let Some(device) = device else {
+            return Ok(());
+        };
+        let proxy = DeviceProxy::builder(&self.connection)
+            .path(device)?
+            .build()
+            .await?;
+        if proxy.paired().await? {
+            tracing::info!("Bluetooth pairing completed; clearing passkey display");
+            self.finish().await;
+        }
+        Ok(())
     }
 
     async fn finish(&self) {
@@ -266,35 +319,30 @@ impl PairingAgent {
     }
 
     async fn request_pin_code(&self, device: ObjectPath<'_>) -> String {
-        let _ = device;
         let passkey = rand::random_range(0_u32..1_000_000);
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         format!("{passkey:06}")
     }
 
     async fn display_pin_code(&self, device: ObjectPath<'_>, pin_code: String) {
-        let _ = device;
         if let Ok(passkey) = pin_code.parse::<u32>() {
-            self.show(passkey).await;
+            self.show(device, passkey).await;
         }
     }
 
     async fn request_passkey(&self, device: ObjectPath<'_>) -> u32 {
-        let _ = device;
         let passkey = rand::random_range(0_u32..1_000_000);
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         passkey
     }
 
     async fn display_passkey(&self, device: ObjectPath<'_>, passkey: u32, entered: u16) {
         let _ = entered;
-        let _ = device;
-        self.show(passkey).await;
+        self.show(device, passkey).await;
     }
 
     async fn request_confirmation(&self, device: ObjectPath<'_>, passkey: u32) -> fdo::Result<()> {
-        let _ = device;
-        self.show(passkey).await;
+        self.show(device, passkey).await;
         Ok(())
     }
 
@@ -352,11 +400,14 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
     let agent = PairingAgent {
         connection: connection.clone(),
         coordinator: coordinator.clone(),
-        current: Arc::new(AtomicU64::new(0)),
+        current: Arc::new(Mutex::new(None)),
         display_duration: Duration::from_secs(manager.inner.config.passkey_display_seconds),
         manager: manager.clone(),
     };
-    connection.object_server().at(AGENT_PATH, agent).await?;
+    connection
+        .object_server()
+        .at(AGENT_PATH, agent.clone())
+        .await?;
     let agent_manager = AgentManagerProxy::new(&connection).await?;
     let agent_path = ObjectPath::try_from(AGENT_PATH).expect("static agent path is valid");
     agent_manager
@@ -406,6 +457,9 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
                 tracing::debug!(%error, "could not inspect connected Bluetooth devices");
                 false
             });
+        if let Err(error) = agent.finish_if_paired().await {
+            tracing::debug!(%error, "could not inspect active Bluetooth pairing");
+        }
         let led = if pairable {
             LedState::Blinking
         } else if connected {
