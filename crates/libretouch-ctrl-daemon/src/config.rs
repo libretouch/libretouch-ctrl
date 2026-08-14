@@ -203,7 +203,7 @@ impl Default for AmplifierConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            standby_line: "ampstby".into(),
+            standby_line: "amp_enable".into(),
             standby_active_high: true,
             fault_line: Some("ampfault".into()),
             fault_active_high: true,
@@ -502,7 +502,7 @@ mod tests {
         let source = include_str!("../../../packaging/libretouch-ctrl.toml");
         let config: Config = toml::from_str(source).unwrap();
         config.validate().unwrap();
-        assert_eq!(config.amplifier.standby_line, "ampstby");
+        assert_eq!(config.amplifier.standby_line, "amp_enable");
         assert!(config.bluetooth.enabled);
     }
 

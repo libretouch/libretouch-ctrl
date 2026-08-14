@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn unique_named_line_accepts_exactly_one_match() {
         assert_eq!(
-            unique_line("ampstby", vec![line("/dev/gpiochip2", 11)]).unwrap(),
+            unique_line("amp_enable", vec![line("/dev/gpiochip2", 11)]).unwrap(),
             line("/dev/gpiochip2", 11)
         );
     }
@@ -283,11 +283,11 @@ mod tests {
     #[test]
     fn named_line_rejects_missing_and_duplicate_matches() {
         assert!(matches!(
-            unique_line("ampstby", Vec::new()),
+            unique_line("amp_enable", Vec::new()),
             Err(AmplifierError::Missing(_))
         ));
         assert!(matches!(
-            unique_line("ampstby", vec![line("a", 1), line("b", 2)]),
+            unique_line("amp_enable", vec![line("a", 1), line("b", 2)]),
             Err(AmplifierError::Duplicate { matches: 2, .. })
         ));
     }

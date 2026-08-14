@@ -243,7 +243,7 @@ PBC unless a secure PIN can actually be presented.
 
 ## Amplifier control
 
-The amplifier adapter requests the named `ampstby` line, and optionally
+The amplifier adapter requests the named `amp_enable` line, and optionally
 monitors `ampfault`, through the kernel GPIO character-device ABI v2 and safe
 Rust bindings. It must never use the deprecated
 `/sys/class/gpio` interface or identify a line by a global GPIO number. Line

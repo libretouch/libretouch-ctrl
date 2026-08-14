@@ -48,8 +48,10 @@ required_keys = ["KEY_MODE", "KEY_PLAYPAUSE"]
 
 [amplifier]
 enabled = true
-standby_line = "ampstby"
-standby_active_high = true
+standby_line = "amp_enable"
+# Despite its name, the board signal enables the amplifier when driven high.
+# The daemon models standby, so its logical standby value is active-low.
+standby_active_high = false
 fault_line = "ampfault"
 fault_active_high = true
 reconnect_milliseconds = 1000

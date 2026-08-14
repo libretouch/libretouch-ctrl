@@ -217,7 +217,7 @@ There is at most one power transition operation.
    does not prevent attempting `Suspend`.
 3. Issue Batahola `Suspend` and wait for method completion followed by a
    snapshot/property reconciliation showing `Suspended=true`.
-4. Request `ampstby` asserted through the amplifier adapter.
+4. Request standby through the `amp_enable` amplifier adapter line.
 5. On success, publish Standby and blank the display. If GPIO is unavailable,
    publish Standby with amplifier degradation because the audio path is still
    released. If Batahola suspend fails, return to Active and leave the
@@ -229,7 +229,8 @@ implemented by the audio driver.
 ### User-requested wake
 
 1. `SetActive(true)` moves Standby to `LeavingStandby(op, cause)`.
-2. Request `ampstby` deasserted. No synthetic delay or mute operation follows.
+2. Request active operation through `amp_enable`. No synthetic delay or mute
+   operation follows.
 3. For PowerButton or API wake, issue Batahola `Resume` after the GPIO request
    succeeds. If no source was resumable, Active with Stopped playback is valid.
 4. Publish Active and render the normal view after reconciliation.
@@ -239,7 +240,7 @@ implemented by the audio driver.
 ### Plugin-initiated wake
 
 `SourceActivated(..., PluginInitiated)` while in Standby causes
-`LeavingStandby(..., SourcePlugin)` and deasserts `ampstby`, but sends neither
+`LeavingStandby(..., SourcePlugin)` and enables `amp_enable`, but sends neither
 `Play` nor `Resume`. Batahola must atomically clear its suspended state and
 discard its old resume target when it grants the plugin activation. Until that
 known Batahola gap is fixed, this path is implemented and tested against a
@@ -288,8 +289,9 @@ enabled = true
 
 [amplifier]
 enabled = true
-standby_line = "ampstby"
-standby_active_high = true
+standby_line = "amp_enable"
+# The physical line enables the amplifier high, so logical standby is low.
+standby_active_high = false
 fault_line = "ampfault"
 
 [display]
@@ -384,7 +386,7 @@ thresholds are configuration with checked bounds.
 
 Use the `gpiod` crate's safe GPIO character-device ABI v2 interface. Search all
 `/dev/gpiochip*` devices for the configured line name and require exactly one
-match. Request `ampstby` exclusively as an output with a consumer name of
+match. Request `amp_enable` exclusively as an output with a consumer name of
 `libretouch-ctrl`. The configured active level describes the logical standby
 value; callers deal only in `standby: bool`.
 
