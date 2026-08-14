@@ -116,7 +116,7 @@ fn bluetooth_passkey_closes_only_its_current_operation() {
 }
 
 #[test]
-fn only_a_physical_keypad_command_opens_the_sixty_second_bluetooth_window() {
+fn keypad_and_authenticated_api_commands_open_the_sixty_second_bluetooth_window() {
     let opened = command(
         active(PlaybackStatus::Stopped),
         Command::BeginBluetoothPairing,
@@ -127,6 +127,15 @@ fn only_a_physical_keypad_command_opens_the_sixty_second_bluetooth_window() {
         operation,
         duration: Duration::from_mins(1),
     }));
+
+    let api = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginBluetoothPairing,
+        CommandOrigin::Api {
+            client_id: "owner".into(),
+        },
+    );
+    assert!(api.state.bluetooth_pairing_window.is_some());
 
     let remote = command(
         active(PlaybackStatus::Stopped),

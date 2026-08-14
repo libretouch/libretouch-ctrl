@@ -501,6 +501,7 @@ The initial API is JSON over HTTPS:
 |---|---|
 | `GET /api/v1/state` | Complete state snapshot and revision |
 | `PUT /api/v1/power` | `{ "active": bool }` |
+| `POST /api/v1/bluetooth/pairing` | Open the 60-second Bluetooth pairing window |
 | `POST /api/v1/transport/{play,pause,next,previous}` | Transport intent |
 | `PUT /api/v1/volume` | Absolute volume and optional mute |
 | `GET /api/v1/presets` | Six assignments and availability |

@@ -437,7 +437,7 @@ fn begin_bluetooth_pairing(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
-    if !matches!(origin, CommandOrigin::Keypad) {
+    if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Api { .. }) {
         return;
     }
     close_bluetooth_pairing(state, effects);

@@ -332,6 +332,7 @@ fn router(state: ApiState) -> Router {
     let protected = Router::new()
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/power", put(power))
+        .route("/api/v1/bluetooth/pairing", post(bluetooth_pairing))
         .route("/api/v1/transport/{action}", post(transport))
         .route("/api/v1/volume", put(volume))
         .route("/api/v1/presets", get(presets))
@@ -396,6 +397,13 @@ async fn power(
 ) -> Result<Json<Ack>, Problem> {
     let request = parse_json(body)?;
     command(&state, Command::SetActive(request.active), client).await
+}
+
+async fn bluetooth_pairing(
+    State(state): State<ApiState>,
+    Extension(client): Extension<String>,
+) -> Result<Json<Ack>, Problem> {
+    command(&state, Command::BeginBluetoothPairing, client).await
 }
 
 async fn transport(
@@ -576,6 +584,20 @@ mod tests {
     use crate::persistence::{self, StateDocument};
     use crate::ports::{FakePorts, NoopPorts};
 
+    async fn post_bluetooth_pairing(app: &Router, bearer: &str) -> Response {
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/bluetooth/pairing")
+                    .header("authorization", format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
     #[test]
     fn request_bodies_reject_unknown_fields_and_non_finite_volume() {
         assert!(serde_json::from_str::<PowerRequest>(r#"{"active":true,"other":1}"#).is_err());
@@ -716,6 +738,11 @@ mod tests {
             .unwrap();
         assert_eq!(second_pair.status(), StatusCode::FORBIDDEN);
         assert_eq!(persistence::load(&directory).unwrap().api_clients.len(), 1);
+
+        let pairing_window = post_bluetooth_pairing(&app, bearer).await;
+        assert_eq!(pairing_window.status(), StatusCode::OK);
+        let current = coordinator.subscribe();
+        assert!(current.borrow().bluetooth_pairing_window.is_some());
 
         let mutation = app
             .oneshot(

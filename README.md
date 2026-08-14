@@ -76,12 +76,14 @@ credentials are generated per device or per session and the mode times out.
 
 Bluetooth is not pairable during normal operation. A long press of the
 Aux/Bluetooth key opens a 60-second discoverable and pairable window on every
-device. The Bluetooth LED blinks during that window and, after it closes, is
-solid while a device is connected. Devices with a display also show the
-pairing PIN so it can be compared with the phone's confirmation.
+device. An already enrolled API client can open the same window with
+`POST /api/v1/bluetooth/pairing`. The Bluetooth LED blinks during that window
+and, after it closes, is solid while a device is connected. Devices with a
+display also show the pairing PIN so it can be compared with the peer's
+confirmation.
 
 The control daemon registers BlueZ's `DisplayYesNo` agent, shows the six-digit
-confirmation passkey, and trusts the phone when BlueZ authorizes its first
+confirmation passkey, and trusts the peer when BlueZ authorizes its first
 service connection. Batahola remains responsible for the Bluetooth audio
 source and PipeWire routing; it is not a second pairing agent.
 
