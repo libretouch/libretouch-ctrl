@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use batahola_core::{ActivationCause, PlaybackStatus as BataholaPlaybackStatus};
-use batahola_ipc::{metadata, proxy::ControlProxy};
+use batahola_ipc::{DAEMON_BUS_NAME, metadata, proxy::ControlProxy};
 use futures_util::{FutureExt as _, StreamExt as _};
 use libretouch_ctrl_core::{
     AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, PlaybackStatus,
@@ -257,8 +257,43 @@ async fn reconnect_loop(
             }
         }
         let delay = jittered_backoff(&config, attempt);
-        tokio::time::sleep(delay).await;
+        wait_for_daemon(&config, delay).await;
     }
+}
+
+/// Sleep for `delay`, but stop early once `org.batahola.Daemon` has an owner.
+///
+/// The backoff alone is a poll: with the cap at 30 seconds, a Batahola that
+/// died and came back two seconds later still left the device showing
+/// DEGRADED for most of a minute after the stack was healthy again. The bus
+/// already knows the moment the name is taken, so the backoff only has to
+/// stay as the upper bound for the cases it cannot report -- no bus, or a
+/// daemon that owns the name but does not answer.
+async fn wait_for_daemon(config: &RuntimeConfig, delay: Duration) {
+    let listening = async {
+        let connection = connect(config).await.ok()?;
+        let dbus = zbus::fdo::DBusProxy::new(&connection).await.ok()?;
+        // Subscribe before asking, or an owner appearing between the two
+        // steps is reported by neither and the wait runs its full length.
+        let mut changes = dbus
+            .receive_name_owner_changed_with_args(&[(0, DAEMON_BUS_NAME)])
+            .await
+            .ok()?;
+        let name = zbus::names::BusName::try_from(DAEMON_BUS_NAME).ok()?;
+        if dbus.name_has_owner(name).await.ok()? {
+            return Some(());
+        }
+        while let Some(signal) = changes.next().await {
+            if signal
+                .args()
+                .is_ok_and(|args| args.new_owner().as_ref().is_some())
+            {
+                return Some(());
+            }
+        }
+        None
+    };
+    let _ = tokio::time::timeout(delay, listening).await;
 }
 
 #[allow(clippy::too_many_lines)]
@@ -869,6 +904,31 @@ mod tests {
                 })
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_appears_late_is_picked_up_without_waiting_out_the_backoff() {
+        // The device symptom this exists for: PipeWire crashed, Batahola went
+        // with it and was back two seconds later, and the panel still read
+        // DEGRADED for most of a minute because the adapter was asleep in its
+        // capped backoff. A reconnect_max far longer than the test's patience
+        // makes a regression here a failure rather than a slow pass.
+        let bus = PrivateBus::start();
+        let config = RuntimeConfig {
+            reconnect_initial: Duration::from_secs(30),
+            reconnect_max: Duration::from_secs(30),
+            ..test_config(bus.address.clone())
+        };
+        let mut adapter = ZbusBatahola::spawn(&config);
+        let mut events = adapter.take_events();
+
+        // Let the first attempt fail against a bus with no daemon on it, so
+        // the adapter is inside the backoff when the name is taken.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _connection = serve(&bus.address, FakeControl::default()).await;
+
+        let (generation, _) = next_connected(&mut events).await;
+        assert_eq!(generation, 2, "the first attempt found no daemon");
     }
 
     #[tokio::test]
