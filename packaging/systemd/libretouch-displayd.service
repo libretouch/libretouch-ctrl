@@ -13,6 +13,11 @@ Documentation=file:///usr/share/doc/libretouch/display-server.md
 # --wait-for-panel-seconds.
 DefaultDependencies=no
 After=modprobe@drm.service
+# Nothing else may be added here. Every sandboxing option below that pulls in
+# an ordering of its own has to be checked against this list: PrivateTmp=yes,
+# for one, orders the unit after systemd-tmpfiles-setup.service and so after
+# local-fs.target, which on the device held the boot animation back by five
+# seconds. See PrivateTmp= below.
 Before=basic.target shutdown.target
 Conflicts=shutdown.target
 
@@ -29,6 +34,13 @@ After=systemd-journald.socket
 [Service]
 Type=simple
 ExecStart=/usr/bin/libretouch-displayd
+
+# The animation competes for the single core with everything else early boot
+# starts at the same moment -- udev coldplug, module loading, journald. At the
+# default weight it took over a second from exec to its first frame on the
+# device. Its own CPU use is small (well under a second for the whole splash),
+# so favouring it costs the rest of the boot next to nothing.
+Nice=-10
 
 # Output stays on the journal, which is what journalctl -u reads and where
 # the structured fields survive. The copy that outlives early boot is written
@@ -59,7 +71,11 @@ RestartSec=1s
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-PrivateTmp=true
+# "disconnected" rather than "true": the same private, empty /tmp, but backed
+# by its own tmpfs instead of a directory under the host's /tmp. That is what
+# drops the implicit After=systemd-tmpfiles-setup.service and tmp.mount, which
+# would otherwise make the animation wait for local-fs.target.
+PrivateTmp=disconnected
 PrivateNetwork=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
