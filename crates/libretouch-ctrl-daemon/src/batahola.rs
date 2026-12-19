@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::batahola_bus::{self, ControlProxy, DAEMON_BUS_NAME};
 use async_trait::async_trait;
 use batahola_core::{ActivationCause, PlaybackStatus as BataholaPlaybackStatus};
-use batahola_ipc::{DAEMON_BUS_NAME, metadata, proxy::ControlProxy};
 use futures_util::{FutureExt as _, StreamExt as _};
 use libretouch_ctrl_core::{
     AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, PlaybackStatus,
@@ -399,7 +399,7 @@ async fn connect_generation(
                 true
             }
             value = metadata_stream.next() => {
-                snapshot.playback.metadata = convert_metadata(&metadata::decode(&value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?));
+                snapshot.playback.metadata = convert_metadata(&batahola_bus::decode_metadata(&value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?));
                 true
             }
             value = volume.next() => {
@@ -499,13 +499,13 @@ async fn read_snapshot(
             available_sources: source_ids(&sources),
             volume: normalize_volume(volume),
             muted,
-            metadata: convert_metadata(&metadata::decode(&metadata_map)),
+            metadata: convert_metadata(&batahola_bus::decode_metadata(&metadata_map)),
             position: None,
         },
     })
 }
 
-fn source_ids(sources: &[batahola_ipc::SourceDescriptor]) -> std::collections::BTreeSet<String> {
+fn source_ids(sources: &[batahola_bus::SourceDescriptor]) -> std::collections::BTreeSet<String> {
     sources
         .iter()
         .map(|source| source.id.trim())
@@ -526,7 +526,7 @@ async fn apply_one_buffered_delta(
          ),
     metadata_stream: &mut (
              impl futures_util::Stream<
-        Item = zbus::proxy::PropertyChanged<'static, batahola_ipc::metadata::MetadataMap>,
+        Item = zbus::proxy::PropertyChanged<'static, batahola_bus::MetadataMap>,
     > + Unpin
          ),
     volume: &mut (impl futures_util::Stream<Item = zbus::proxy::PropertyChanged<'static, f64>> + Unpin),
@@ -542,7 +542,7 @@ async fn apply_one_buffered_delta(
         snapshot.playback.active_source =
             nonempty(value.get().await.map_err(|_| PortError::Unavailable)?);
     } else if let Some(Some(value)) = metadata_stream.next().now_or_never() {
-        snapshot.playback.metadata = convert_metadata(&metadata::decode(
+        snapshot.playback.metadata = convert_metadata(&batahola_bus::decode_metadata(
             &value.get().await.map_err(|_| PortError::Unavailable)?,
         ));
     } else if let Some(Some(value)) = volume.next().now_or_never() {
@@ -627,7 +627,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use batahola_ipc::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, metadata::MetadataMap};
+    use crate::batahola_bus::{DAEMON_OBJECT_PATH, MetadataMap};
     use tokio::sync::{Mutex, Notify};
     use zbus::object_server::SignalEmitter;
 
@@ -729,7 +729,7 @@ mod tests {
         async fn resume(&self) {
             self.state.lock().await.suspended = false;
         }
-        async fn list_sources(&self) -> Vec<batahola_ipc::SourceDescriptor> {
+        async fn list_sources(&self) -> Vec<batahola_bus::SourceDescriptor> {
             Vec::new()
         }
         async fn browse(&self, source_id: &str, path: &str) -> Vec<MetadataMap> {
@@ -782,7 +782,7 @@ mod tests {
         #[zbus(signal)]
         async fn sources_changed(
             emitter: &SignalEmitter<'_>,
-            sources: Vec<batahola_ipc::SourceDescriptor>,
+            sources: Vec<batahola_bus::SourceDescriptor>,
         ) -> zbus::Result<()>;
         #[zbus(signal)]
         async fn source_activated(
