@@ -227,16 +227,15 @@ pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duratio
 }
 
 async fn shutdown_signal() {
-    let mut terminate = match tokio::signal::unix::signal(
-        tokio::signal::unix::SignalKind::terminate(),
-    ) {
-        Ok(signal) => signal,
-        Err(error) => {
-            tracing::warn!(%error, "cannot listen for SIGTERM; SIGINT only");
-            let _ = tokio::signal::ctrl_c().await;
-            return;
-        }
-    };
+    let mut terminate =
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                tracing::warn!(%error, "cannot listen for SIGTERM; SIGINT only");
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = terminate.recv() => {}
@@ -290,11 +289,7 @@ async fn try_serve(inner: Arc<Mutex<Inner>>) -> Result<zbus::Connection> {
 /// Play the boot animation, and enforce the splash timeout.
 ///
 /// Runs independently of the bus so the panel lights up as early as possible.
-async fn drive_splash(
-    inner: Arc<Mutex<Inner>>,
-    splash: Option<Splash>,
-    splash_timeout: Duration,
-) {
+async fn drive_splash(inner: Arc<Mutex<Inner>>, splash: Option<Splash>, splash_timeout: Duration) {
     let Some(mut splash) = splash else {
         // No animation, so the timeout is the only thing that ends the boot
         // phase and turns the panel off.

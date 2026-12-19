@@ -59,7 +59,11 @@ impl DisplaydPort {
             let proxy = DisplayProxy::new(&connection).await.map_err(|error| {
                 DisplayError::Unavailable(format!("reach {BUS_NAME} at {OBJECT_PATH}: {error}"))
             })?;
-            tracing::info!(bus = BUS_NAME, interface = INTERFACE, "display server reached");
+            tracing::info!(
+                bus = BUS_NAME,
+                interface = INTERFACE,
+                "display server reached"
+            );
             self.proxy = Some(proxy);
         }
         Ok(self.proxy.as_ref().expect("proxy was just set"))

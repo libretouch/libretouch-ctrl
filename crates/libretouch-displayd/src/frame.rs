@@ -32,8 +32,7 @@ pub const DISPLAY_HEIGHT: u32 = 96;
 pub const WIRE_BITS_PER_PIXEL: u32 = 4;
 
 /// Bytes in one wire frame: two pixels per byte.
-pub const GREY4_FRAME_BYTES: usize =
-    (DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize) / 2;
+pub const GREY4_FRAME_BYTES: usize = (DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize) / 2;
 
 const BYTES_PER_XRGB_PIXEL: usize = 4;
 

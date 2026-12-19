@@ -278,5 +278,4 @@ mod tests {
         assert_eq!(machine.present(frame()), Action::Show(Box::new(frame())));
         assert_eq!(machine.phase(), Phase::Client);
     }
-
 }

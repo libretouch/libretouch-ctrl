@@ -26,7 +26,11 @@ pub use crate::drm::DisplayError;
 #[command(name = "libretouch-displayd", version, about)]
 struct Args {
     /// DRM card for the OLED.
-    #[arg(long, default_value = "/dev/dri/card0", env = "LIBRETOUCH_DISPLAY_DEVICE")]
+    #[arg(
+        long,
+        default_value = "/dev/dri/card0",
+        env = "LIBRETOUCH_DISPLAY_DEVICE"
+    )]
     device: PathBuf,
 
     /// Boot animation. A missing file is not fatal: the server starts with the

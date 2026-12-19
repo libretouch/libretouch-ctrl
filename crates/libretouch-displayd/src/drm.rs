@@ -22,7 +22,6 @@ use drm::{ClientCapability, Device as BasicDevice};
 
 use crate::frame::{DISPLAY_HEIGHT, DISPLAY_WIDTH, Grey4Frame};
 
-
 #[derive(Debug)]
 struct Card(File);
 
@@ -465,7 +464,6 @@ fn prepare_atomic(
         mode_blob,
     })
 }
-
 
 const BYTES_PER_PIXEL: usize = 4;
 

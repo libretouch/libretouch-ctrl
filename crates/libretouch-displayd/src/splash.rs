@@ -83,8 +83,8 @@ impl Splash {
         while let Some(frame) = decoder.read_next_frame()? {
             // Disposal applies to what was on the canvas *before* this frame,
             // so snapshot first for the Previous method.
-            let snapshot = matches!(frame.dispose, gif::DisposalMethod::Previous)
-                .then(|| canvas.clone());
+            let snapshot =
+                matches!(frame.dispose, gif::DisposalMethod::Previous).then(|| canvas.clone());
 
             let left = usize::from(frame.left);
             let top = usize::from(frame.top);
@@ -145,8 +145,7 @@ impl Splash {
             match frame.dispose {
                 gif::DisposalMethod::Background => {
                     for row in 0..height {
-                        let start =
-                            ((top + row) * DISPLAY_WIDTH as usize + left) * CHANNELS;
+                        let start = ((top + row) * DISPLAY_WIDTH as usize + left) * CHANNELS;
                         canvas[start..start + width * CHANNELS].fill(0);
                     }
                 }
@@ -220,7 +219,10 @@ mod tests {
             return;
         }
         let splash = Splash::load(&path).expect("the shipped animation must decode");
-        assert!(splash.frame_count() > 1, "expected an animation, not a still");
+        assert!(
+            splash.frame_count() > 1,
+            "expected an animation, not a still"
+        );
     }
 
     #[test]
