@@ -275,31 +275,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revision, 2);
+        // The standby reduction emits Suspend and then Render; they must be
+        // dispatched in that order even though each effect takes a while.
+        let suspend_then_render = |seen: &[Effect]| {
+            let suspend = seen.iter().position(|effect| {
+                matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. }))
+            })?;
+            let render = seen
+                .iter()
+                .rposition(|effect| matches!(effect, Effect::Render))?;
+            Some((suspend, render))
+        };
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                if ports.seen.lock().unwrap().iter().any(|effect| {
-                    matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. }))
-                }) {
+                if let Some((suspend, render)) = suspend_then_render(&ports.seen.lock().unwrap())
+                    && render > suspend
+                {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("Suspend effect was not dispatched");
-        let seen = ports.seen.lock().unwrap().clone();
-        let pause_index = seen
-            .iter()
-            .position(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Pause)))
-            .unwrap();
-        let suspend_index = seen
-            .iter()
-            .position(|effect| matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. })))
-            .unwrap();
-        assert!(
-            pause_index < suspend_index,
-            "Pause must be dispatched before Suspend"
-        );
+        .expect("Suspend, then Render, were not dispatched in order");
 
         handle.shutdown().await.unwrap();
         task.await.unwrap();

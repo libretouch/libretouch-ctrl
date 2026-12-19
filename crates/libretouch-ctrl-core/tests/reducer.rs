@@ -225,7 +225,7 @@ fn standby_waits_for_command_snapshot_then_amplifier() {
         result.effects,
         vec![
             Effect::CancelIdleTimer { generation: 1 },
-            Effect::Batahola(BataholaCommand::Pause),
+            // No Pause: Batahola's Suspend fades into pause itself.
             Effect::Batahola(BataholaCommand::Suspend { operation }),
             Effect::Render,
         ]
@@ -636,10 +636,21 @@ fn a_device_woken_by_a_plugin_can_be_sent_back_to_standby() {
         standby.state.operating_mode,
         OperatingMode::EnteringStandby { .. }
     ));
+    let OperatingMode::EnteringStandby { operation: suspend } = standby.state.operating_mode else {
+        unreachable!("checked above");
+    };
     assert!(
         standby
             .effects
-            .contains(&Effect::Batahola(BataholaCommand::Pause))
+            .contains(&Effect::Batahola(BataholaCommand::Suspend {
+                operation: suspend
+            }))
+    );
+    assert!(
+        !standby
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::Pause)),
+        "Suspend fades into pause; an abrupt Pause first would cut the audio"
     );
 }
 
@@ -993,4 +1004,107 @@ fn api_command_does_not_dismiss_physical_pairing_window() {
             .iter()
             .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))) })
     );
+}
+
+// --- Shutdown -----------------------------------------------------------
+//
+// Stopping the daemon must not cut audio off with the amplifier still on:
+// Batahola fades the source into pause, and only then does the amplifier go
+// to standby.
+
+fn amplifier_standby_requested(result: &libretouch_ctrl_core::Reduction) -> bool {
+    result
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::SetAmplifierStandby { standby: true, .. }))
+}
+
+#[test]
+fn shutdown_suspends_batahola_before_the_amplifier() {
+    let result = reduce(
+        active(PlaybackStatus::Playing),
+        Event::ShutdownRequested,
+        policy(),
+    );
+    let operation = operation(&result.state);
+    assert!(
+        result
+            .effects
+            .contains(&Effect::Batahola(BataholaCommand::Suspend { operation }))
+    );
+    assert!(
+        !amplifier_standby_requested(&result),
+        "the amplifier must stay on while the fade is still audible"
+    );
+
+    // Batahola replies once the fade is done; shutting down, that reply is
+    // enough, without waiting for its Suspended property.
+    let result = reduce(
+        result.state,
+        Event::BataholaSuspended {
+            operation,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert!(amplifier_standby_requested(&result));
+
+    let result = reduce(
+        result.state,
+        Event::AmplifierSet {
+            operation,
+            standby: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+}
+
+#[test]
+fn shutdown_puts_the_amplifier_into_standby_even_if_batahola_fails() {
+    let result = reduce(
+        active(PlaybackStatus::Playing),
+        Event::ShutdownRequested,
+        policy(),
+    );
+    let operation = operation(&result.state);
+
+    let result = reduce(
+        result.state,
+        Event::BataholaSuspended {
+            operation,
+            result: Err(EffectError::unavailable("batahola is gone")),
+        },
+        policy(),
+    );
+    assert!(
+        matches!(
+            result.state.operating_mode,
+            OperatingMode::EnteringStandby { .. }
+        ),
+        "a failed suspend must not send a stopping device back to active"
+    );
+    assert!(amplifier_standby_requested(&result));
+}
+
+#[test]
+fn nothing_wakes_a_device_that_is_shutting_down() {
+    let mut state = active(PlaybackStatus::Stopped);
+    state.operating_mode = OperatingMode::Standby;
+    let result = reduce(state, Event::ShutdownRequested, policy());
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+    assert!(result.effects.iter().all(|effect| !matches!(
+        effect,
+        Effect::Batahola(BataholaCommand::Suspend { .. }) | Effect::SetAmplifierStandby { .. }
+    )));
+
+    let result = command(
+        result.state,
+        Command::SetActive(true),
+        CommandOrigin::Keypad,
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+    let result = reduce(result.state, Event::SourcePluginActivated, policy());
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
 }

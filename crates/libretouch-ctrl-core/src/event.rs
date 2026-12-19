@@ -77,4 +77,8 @@ pub enum Event {
         operation: OperationId,
         result: Result<(), EffectError>,
     },
+    /// The daemon is stopping. Enter standby the quiet way — Batahola fades
+    /// the source into pause, then the amplifier goes to standby — and stay
+    /// there: nothing may wake the device again.
+    ShutdownRequested,
 }

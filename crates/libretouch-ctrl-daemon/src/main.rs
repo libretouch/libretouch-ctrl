@@ -16,12 +16,14 @@ mod tls;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use amplifier::GpiodAmplifier;
 use anyhow::{Context, Result};
 use batahola::{BataholaPort, CoordinatorBridge, ZbusBatahola};
 use config::Config;
-use libretouch_ctrl_core::{AdapterStatus, EffectError, Event, Subsystem};
+use coordinator::CoordinatorHandle;
+use libretouch_ctrl_core::{AdapterStatus, EffectError, Event, OperatingMode, Subsystem};
 use ports::Ports;
 use tracing_subscriber::EnvFilter;
 
@@ -244,8 +246,9 @@ async fn main() -> Result<()> {
     );
 
     shutdown_signal().await?;
-    tracing::info!("shutdown requested");
-    notify_systemd("STOPPING=1\nSTATUS=Shutting down")?;
+    tracing::info!("shutdown requested; fading out, then amplifier standby");
+    notify_systemd("STOPPING=1\nSTATUS=Fading out")?;
+    enter_standby_for_shutdown(&coordinator).await;
     coordinator.shutdown().await?;
     task.await.context("coordinator task failed")?;
     persistence
@@ -253,6 +256,33 @@ async fn main() -> Result<()> {
         .await
         .context("flush persistent state during shutdown")?;
     Ok(())
+}
+
+/// How long shutdown waits for standby. Batahola bounds its own wait for
+/// the fade at 10 s; this covers that plus the amplifier.
+const SHUTDOWN_STANDBY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Enter standby before exiting, so playing audio fades into pause and the
+/// amplifier goes to standby only once it is silent — instead of the
+/// amplifier staying on while the audio is cut off underneath it.
+async fn enter_standby_for_shutdown(coordinator: &CoordinatorHandle) {
+    let mut state = coordinator.subscribe();
+    if let Err(error) = coordinator
+        .send_acknowledged(Event::ShutdownRequested)
+        .await
+    {
+        tracing::warn!(%error, "could not request standby for shutdown");
+        return;
+    }
+    let standby = state.wait_for(|state| matches!(state.operating_mode, OperatingMode::Standby));
+    match tokio::time::timeout(SHUTDOWN_STANDBY_TIMEOUT, standby).await {
+        Ok(Ok(_)) => tracing::info!("in standby; exiting"),
+        Ok(Err(_)) => tracing::warn!("coordinator stopped before standby was reached"),
+        Err(_) => tracing::warn!(
+            timeout = ?SHUTDOWN_STANDBY_TIMEOUT,
+            "standby not reached in time; exiting anyway"
+        ),
+    }
 }
 
 fn required_startup_events() -> [Event; 1] {
