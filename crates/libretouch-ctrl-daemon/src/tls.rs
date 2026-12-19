@@ -82,15 +82,9 @@ pub fn load_or_generate(data_dir: &Path, sans: &[String]) -> Result<TlsIdentity,
         error => TlsError::Certificate(error.to_string()),
     })?;
     let fingerprint = fingerprint(&certificates[0]);
-    // `ring` is the only provider the crate enables, so this is what the
-    // process default resolved to before rustls 0.23.49 deprecated it. The
-    // deprecation is about post-quantum key exchange, which ring lacks; moving
-    // to aws-lc-rs is a separate decision (it changes what the device builds).
-    #[allow(
-        deprecated,
-        reason = "ring kept deliberately until the provider is chosen"
-    )]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // aws-lc-rs is the only provider the crate enables; naming it here keeps
+    // the choice independent of the process-wide default provider.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| TlsError::Certificate(error.to_string()))?
