@@ -250,16 +250,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "batahola-ipc"
-version = "0.1.0"
-dependencies = [
- "batahola-core",
- "serde",
- "thiserror",
- "zbus",
-]
-
-[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -982,7 +972,6 @@ dependencies = [
  "axum",
  "base64",
  "batahola-core",
- "batahola-ipc",
  "drm",
  "embedded-graphics",
  "evdev",

@@ -15,7 +15,6 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 batahola-core.workspace = true
-batahola-ipc.workspace = true
 drm.workspace = true
 embedded-graphics.workspace = true
 futures-util.workspace = true

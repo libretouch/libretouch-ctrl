@@ -3,6 +3,7 @@
 mod amplifier;
 mod api;
 mod batahola;
+mod batahola_bus;
 mod bluetooth;
 mod config;
 mod coordinator;
