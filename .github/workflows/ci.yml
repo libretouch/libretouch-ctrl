@@ -34,12 +34,12 @@ jobs:
     name: rustfmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: libretouch-ctrl
       # cargo fmt loads the workspace through cargo metadata, which has to
       # resolve the path dependencies even though it does not format them.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: libretouch/batahola
           ref: main
@@ -55,10 +55,10 @@ jobs:
     name: clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: libretouch-ctrl
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: libretouch/batahola
           ref: main
@@ -82,10 +82,10 @@ jobs:
         # 1.92 is the workspace rust-version (MSRV).
         toolchain: ["1.92.0", stable]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: libretouch-ctrl
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: libretouch/batahola
           ref: main
@@ -108,10 +108,10 @@ jobs:
       # links above all, fails the job.
       RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: libretouch-ctrl
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: libretouch/batahola
           ref: main
@@ -133,10 +133,10 @@ jobs:
     # not block a pull request that did not introduce it.
     continue-on-error: ${{ matrix.checks == 'advisories' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: libretouch-ctrl
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: libretouch/batahola
           ref: main
