@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Cargo is left out: the path dependencies on ../batahola are outside this
+  # repository, so Dependabot cannot resolve the workspace.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
