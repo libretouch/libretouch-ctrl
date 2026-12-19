@@ -17,8 +17,8 @@ use libretouch_ctrl_core::{
     AdapterStatus, EffectError, Event, OperationId, PairingCode, Subsystem,
 };
 use zbus::fdo;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{Connection, interface};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant};
 
 use crate::config::BluetoothConfig;
 use crate::coordinator::CoordinatorHandle;
@@ -276,7 +276,6 @@ impl PairingAgent {
     async fn trust(&self, device: ObjectPath<'_>) -> fdo::Result<()> {
         let proxy = DeviceProxy::builder(&self.connection)
             .path(device)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?
             .build()
             .await
             .map_err(|error| fdo::Error::Failed(error.to_string()))?;
@@ -393,8 +392,8 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .request_default_agent(agent_path.clone())
         .await?;
     let object_manager = zbus::fdo::ObjectManagerProxy::builder(&connection)
-        .destination(BLUEZ_SERVICE)?
-        .path("/")?
+        .destination(BLUEZ_SERVICE)
+        .path("/")
         .build()
         .await?;
     // Seed the connected set once, then follow it by signal. See
@@ -407,7 +406,7 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
 
     let adapter_path = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
     let adapter = AdapterProxy::builder(&connection)
-        .path(adapter_path.clone())?
+        .path(adapter_path.clone())
         .build()
         .await?;
     let _ = coordinator
@@ -532,8 +531,8 @@ async fn watch_connected_inner(
     devices: &Arc<Mutex<ConnectedDevices>>,
 ) -> zbus::Result<()> {
     let object_manager = zbus::fdo::ObjectManagerProxy::builder(connection)
-        .destination(BLUEZ_SERVICE)?
-        .path("/")?
+        .destination(BLUEZ_SERVICE)
+        .path("/")
         .build()
         .await?;
     let mut added = object_manager.receive_interfaces_added().await?;
@@ -541,13 +540,13 @@ async fn watch_connected_inner(
 
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender(BLUEZ_SERVICE)?
-        .interface("org.freedesktop.DBus.Properties")?
-        .member("PropertiesChanged")?
+        .sender(BLUEZ_SERVICE)
+        .interface("org.freedesktop.DBus.Properties")
+        .member("PropertiesChanged")
         // Only Device1 deltas; the transport's Volume changes several times a
         // second while a volume key is held and has nothing to say about this.
-        .add_arg(DEVICE_INTERFACE)?
-        .build();
+        .add_arg(DEVICE_INTERFACE)
+        .build()?;
     let mut properties = zbus::MessageStream::for_match_rule(rule, connection, None).await?;
 
     loop {
@@ -577,7 +576,7 @@ async fn watch_connected_inner(
                 };
                 let Ok((_interface, changed, _invalidated)) = message
                     .body()
-                    .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                    .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
                 else {
                     continue;
                 };
@@ -593,8 +592,8 @@ async fn watch_connected_inner(
 /// Borrowed `InterfacesAdded` payload to the owned shape `ConnectedDevices`
 /// folds over.
 fn to_owned_interfaces(
-    interfaces: &HashMap<zbus::names::InterfaceName<'_>, HashMap<&str, zbus::zvariant::Value<'_>>>,
-) -> HashMap<String, HashMap<String, OwnedValue>> {
+    interfaces: &HashMap<zbus::names::InterfaceName<'_>, HashMap<&str, zbus::Variant<'_>>>,
+) -> HashMap<String, HashMap<String, OwnedVariant>> {
     interfaces
         .iter()
         .map(|(name, properties)| {
@@ -603,7 +602,7 @@ fn to_owned_interfaces(
                 .filter_map(|(key, value)| {
                     Some((
                         (*key).to_owned(),
-                        OwnedValue::try_from(value.try_clone().ok()?).ok()?,
+                        OwnedVariant::try_from(value.try_clone().ok()?).ok()?,
                     ))
                 })
                 .collect();
@@ -628,7 +627,7 @@ struct ConnectedDevices {
 }
 
 /// `Connected` out of a `Device1` property map, if present and a boolean.
-fn connected_flag(properties: &HashMap<String, OwnedValue>) -> Option<bool> {
+fn connected_flag(properties: &HashMap<String, OwnedVariant>) -> Option<bool> {
     properties
         .get("Connected")
         .and_then(|value| value.try_clone().ok())
@@ -645,7 +644,7 @@ impl ConnectedDevices {
     fn add_object(
         &mut self,
         path: &str,
-        interfaces: &HashMap<String, HashMap<String, OwnedValue>>,
+        interfaces: &HashMap<String, HashMap<String, OwnedVariant>>,
     ) {
         let Some(properties) = interfaces.get(DEVICE_INTERFACE) else {
             return;
@@ -659,7 +658,7 @@ impl ConnectedDevices {
     /// emits these constantly for RSSI and friends while scanning, and
     /// treating an absent key as `false` would drop a connected phone from
     /// the set and turn the LED off underneath it.
-    fn apply_properties(&mut self, path: &str, changed: &HashMap<String, OwnedValue>) {
+    fn apply_properties(&mut self, path: &str, changed: &HashMap<String, OwnedVariant>) {
         if let Some(connected) = connected_flag(changed) {
             self.set(path, connected);
         }
@@ -756,11 +755,11 @@ fn discover_leds(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
 
-    fn value(v: impl Into<zbus::zvariant::Value<'static>>) -> OwnedValue {
-        OwnedValue::try_from(v.into()).unwrap()
+    fn value(v: impl Into<zbus::Variant<'static>>) -> OwnedVariant {
+        OwnedVariant::try_from(v.into()).unwrap()
     }
 
-    fn device(connected: bool) -> HashMap<String, HashMap<String, OwnedValue>> {
+    fn device(connected: bool) -> HashMap<String, HashMap<String, OwnedVariant>> {
         let mut properties = HashMap::new();
         properties.insert("Connected".to_owned(), value(connected));
         properties.insert("Address".to_owned(), value("AA:BB:CC:DD:EE:FF"));

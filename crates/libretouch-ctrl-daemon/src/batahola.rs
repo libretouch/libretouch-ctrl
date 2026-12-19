@@ -228,7 +228,7 @@ fn classify_call_error(error: zbus::Error) -> PortError {
 
 async fn connect(config: &RuntimeConfig) -> zbus::Result<Connection> {
     if let Some(address) = &config.address {
-        zbus::connection::Builder::address(address.as_str())?
+        zbus::connection::Builder::address(address.as_str())
             .build()
             .await
     } else {
@@ -799,11 +799,8 @@ mod tests {
 
     async fn serve(address: &str, control: FakeControl) -> Connection {
         zbus::connection::Builder::address(address)
-            .unwrap()
             .name(DAEMON_BUS_NAME)
-            .unwrap()
             .serve_at(DAEMON_OBJECT_PATH, control)
-            .unwrap()
             .build()
             .await
             .unwrap()
