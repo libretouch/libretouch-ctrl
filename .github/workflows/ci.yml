@@ -8,10 +8,6 @@ on:
   # main is what was tested, not each PR against an older main.
   merge_group:
   workflow_dispatch:
-  # libretouch-ctrl builds against batahola's main branch, which can move
-  # without a commit here; a weekly run notices when it has.
-  schedule:
-    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -23,57 +19,28 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# batahola-core and batahola-ipc are path dependencies on ../batahola, so
-# every job checks both repositories out side by side:
-#
-#   $GITHUB_WORKSPACE/libretouch-ctrl   <- this repository
-#   $GITHUB_WORKSPACE/batahola
-defaults:
-  run:
-    working-directory: libretouch-ctrl
-
 jobs:
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      # cargo fmt loads the workspace through cargo metadata, which has to
-      # resolve the path dependencies even though it does not format them.
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      # Without --all: that would also format the path dependencies in
-      # ../batahola, which are checked in their own repository.
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
 
   clippy:
     name: clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       # Pinned rather than stable: every Rust release adds pedantic lints, and
       # a new lint should arrive as a deliberate bump, not as a red main.
       - uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: libretouch-ctrl
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
@@ -86,19 +53,11 @@ jobs:
         toolchain: ["1.92.0", stable]
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: libretouch-ctrl
           key: ${{ matrix.toolchain }}
       - run: cargo test --workspace --all-features --locked
 
@@ -112,17 +71,8 @@ jobs:
       RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: libretouch-ctrl
       - run: cargo doc --workspace --all-features --no-deps --document-private-items --locked
 
   deny:
@@ -137,14 +87,6 @@ jobs:
     continue-on-error: ${{ matrix.checks == 'advisories' }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          manifest-path: libretouch-ctrl/Cargo.toml
           command: check ${{ matrix.checks }}

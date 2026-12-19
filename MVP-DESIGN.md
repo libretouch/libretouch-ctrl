@@ -81,11 +81,9 @@ protocols. Modules may be present as tested no-op adapters before their stage
 is implemented.
 
 The workspace follows Batahola's edition, Rust version, release profile, and
-lints. Dependencies are declared at workspace level. Batahola domain and IPC
-types are consumed from `batahola-core` and `batahola-ipc`; local development
-may override those dependencies to a local Batahola checkout,
-but committed release metadata must use a reproducible revision rather than an
-absolute path.
+lints. Dependencies are declared at workspace level. No Batahola crate is a
+dependency: the D-Bus protocol is the contract, and the client side of it is
+declared in this repository (`batahola_bus.rs`).
 
 ## Domain contract
 

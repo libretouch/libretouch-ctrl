@@ -1,9 +1,7 @@
 # Build the rustdoc of every workspace crate and publish it on GitHub Pages.
 #
 # Private items are documented too: these are application crates, and most of
-# what is worth reading is not part of a public API. Batahola's crates are
-# path dependencies, not workspace members, so --no-deps leaves them out;
-# Batahola publishes its own. Rustdoc warnings are left
+# what is worth reading is not part of a public API. Rustdoc warnings are left
 # to the CI workflow, which fails on them; this one only publishes.
 
 name: pages
@@ -28,37 +26,20 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# batahola-core is a path dependency on ../batahola, so the build checks both
-# repositories out side by side, as CI does:
-#
-#   $GITHUB_WORKSPACE/libretouch-ctrl   <- this repository
-#   $GITHUB_WORKSPACE/batahola
-defaults:
-  run:
-    working-directory: libretouch-ctrl
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: libretouch-ctrl
-      - uses: actions/checkout@v7
-        with:
-          repository: libretouch/batahola
-          ref: main
-          path: batahola
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: libretouch-ctrl
       - run: cargo doc --workspace --all-features --no-deps --document-private-items --locked
 
       # Stable rustdoc writes one directory per crate and no index for the
       # workspace, so the site root would be a 404 without this page.
       - name: Add an index of the crates
-        working-directory: libretouch-ctrl/target/doc
+        working-directory: target/doc
         run: |
           {
             echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -80,7 +61,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: libretouch-ctrl/target/doc
+          path: target/doc
 
   deploy:
     needs: build
