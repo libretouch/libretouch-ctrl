@@ -227,6 +227,9 @@ pub struct DeviceState {
     pub amplifier_output_state: AmplifierState,
     #[serde(skip)]
     pub pending_volume: Option<(Option<String>, f64)>,
+    /// Set by [`crate::Event::ShutdownRequested`]; blocks every wake.
+    #[serde(skip)]
+    pub shutting_down: bool,
 }
 
 impl Default for DeviceState {
@@ -251,6 +254,7 @@ impl Default for DeviceState {
             pending_amplifier: None,
             amplifier_output_state: AmplifierState::Unknown,
             pending_volume: None,
+            shutting_down: false,
         }
     }
 }

@@ -2,6 +2,12 @@
 Description=libretouch device control daemon
 After=dbus.service systemd-udevd.service libretouch-displayd.service
 
+# Ordered after Batahola only so that on shutdown, which runs in reverse, this
+# daemon stops *first*, while Batahola still runs: stopping, it has Batahola
+# fade the source into pause and puts the amplifier into standby only once
+# that is silent. Ordering, not a dependency: either runs without the other.
+After=batahola.service
+
 [Service]
 Type=notify
 ExecStart=/usr/bin/libretouch-ctrl

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::{
     AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, BluetoothPairingSession,
-    Command, CommandOrigin, DegradedReason, DeviceState, Effect, Event, OperatingMode,
+    Command, CommandOrigin, DegradedReason, DeviceState, Effect, Event, OperatingMode, OperationId,
     PlaybackStatus, Subsystem, VolumeDirection, WakeCause,
 };
 
@@ -164,9 +164,23 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             if matches!(state.operating_mode, OperatingMode::EnteringStandby { operation: current } if current == operation)
             {
                 match result {
+                    // Shutting down, the reply alone is enough: Batahola only
+                    // replies once the fade is done, and waiting for its
+                    // Suspended property as well would only risk missing it
+                    // while the bus connection is going away.
+                    Ok(()) if state.shutting_down => {
+                        state.suspend_command_complete = Some(operation);
+                        request_amplifier_standby(&mut state, operation, &mut effects);
+                    }
                     Ok(()) => {
                         state.suspend_command_complete = Some(operation);
                         reconcile_transition(&mut state, &mut effects);
+                    }
+                    // Batahola unreachable or failing: the amplifier still
+                    // has to go to standby before the daemon exits.
+                    Err(error) if state.shutting_down => {
+                        set_degraded(&mut state, Subsystem::Batahola, error.code, error.detail);
+                        request_amplifier_standby(&mut state, operation, &mut effects);
                     }
                     Err(error) => {
                         state.operating_mode = OperatingMode::Active;
@@ -174,6 +188,15 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                         arm_idle(&mut state, policy, &mut effects);
                     }
                 }
+            }
+        }
+        Event::ShutdownRequested => {
+            state.shutting_down = true;
+            match state.operating_mode {
+                OperatingMode::Starting
+                | OperatingMode::Active
+                | OperatingMode::LeavingStandby { .. } => begin_standby(&mut state, &mut effects),
+                OperatingMode::EnteringStandby { .. } | OperatingMode::Standby => {}
             }
         }
         Event::BataholaResumed { operation, result } => {
@@ -514,16 +537,31 @@ fn begin_standby(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     state.operating_mode = OperatingMode::EnteringStandby { operation };
     state.suspend_command_complete = None;
     cancel_idle(state, effects);
-    if matches!(
-        state.playback.status,
-        PlaybackStatus::Playing | PlaybackStatus::Buffering
-    ) {
-        effects.push(Effect::Batahola(BataholaCommand::Pause));
-    }
+    // No separate Pause: Batahola's Suspend fades the source out, pauses it
+    // once silent, and replies when done (protocol 1.4). A Pause sent first
+    // would stop the audio abruptly, with the amplifier still on.
     effects.push(Effect::Batahola(BataholaCommand::Suspend { operation }));
 }
 
+/// Put the amplifier into standby as the last step of entering standby.
+fn request_amplifier_standby(
+    state: &mut DeviceState,
+    operation: OperationId,
+    effects: &mut Vec<Effect>,
+) {
+    if state.pending_amplifier != Some((operation, true)) {
+        state.pending_amplifier = Some((operation, true));
+        effects.push(Effect::SetAmplifierStandby {
+            operation,
+            standby: true,
+        });
+    }
+}
+
 fn begin_wake(state: &mut DeviceState, cause: WakeCause, effects: &mut Vec<Effect>) {
+    if state.shutting_down {
+        return;
+    }
     let operation = state.allocate_operation();
     state.operating_mode = OperatingMode::LeavingStandby { operation, cause };
     state.resume_command_complete = None;
@@ -539,13 +577,7 @@ fn reconcile_transition(state: &mut DeviceState, effects: &mut Vec<Effect>) {
         OperatingMode::EnteringStandby { operation }
             if state.suspend_command_complete == Some(operation) && state.playback.suspended =>
         {
-            if state.pending_amplifier != Some((operation, true)) {
-                state.pending_amplifier = Some((operation, true));
-                effects.push(Effect::SetAmplifierStandby {
-                    operation,
-                    standby: true,
-                });
-            }
+            request_amplifier_standby(state, operation, effects);
         }
         // A plugin-initiated wake finishes on the amplifier alone, in the
         // AmplifierSet arm: the source is playing already, so there is no
