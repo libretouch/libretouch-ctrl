@@ -1,11 +1,12 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufReader, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 
 use rcgen::{CertificateParams, CertifiedKey, KeyPair, generate_simple_self_signed};
 use rustls::ServerConfig;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -65,19 +66,34 @@ pub fn load_or_generate(data_dir: &Path, sans: &[String]) -> Result<TlsIdentity,
     fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
     let certificate_bytes = fs::read(&cert_path)?;
     let key_bytes = fs::read(&key_path)?;
-    let mut cert_reader = BufReader::new(certificate_bytes.as_slice());
     let certificates: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut cert_reader).collect::<Result<_, _>>()?;
+        CertificateDer::pem_slice_iter(&certificate_bytes)
+            .collect::<Result<_, _>>()
+            .map_err(|error| TlsError::Certificate(error.to_string()))?;
     if certificates.len() != 1 {
         return Err(TlsError::Certificate(
             "identity must contain exactly one certificate".into(),
         ));
     }
-    let mut key_reader = BufReader::new(key_bytes.as_slice());
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_reader)?
-        .ok_or_else(|| TlsError::Certificate("identity contains no private key".into()))?;
+    let key = PrivateKeyDer::from_pem_slice(&key_bytes).map_err(|error| match error {
+        pem::Error::NoItemsFound => {
+            TlsError::Certificate("identity contains no private key".into())
+        }
+        error => TlsError::Certificate(error.to_string()),
+    })?;
     let fingerprint = fingerprint(&certificates[0]);
-    let server_config = ServerConfig::builder()
+    // `ring` is the only provider the crate enables, so this is what the
+    // process default resolved to before rustls 0.23.49 deprecated it. The
+    // deprecation is about post-quantum key exchange, which ring lacks; moving
+    // to aws-lc-rs is a separate decision (it changes what the device builds).
+    #[allow(
+        deprecated,
+        reason = "ring kept deliberately until the provider is chosen"
+    )]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| TlsError::Certificate(error.to_string()))?
         .with_no_client_auth()
         .with_single_cert(certificates, key)
         .map_err(|error| TlsError::Certificate(error.to_string()))?;

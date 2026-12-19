@@ -30,7 +30,6 @@ hyper-util = { version = "0.1.20", features = ["service", "tokio"] }
 rand = "0.10.2"
 rcgen = "0.14.7"
 rustls = { version = "0.23.43", default-features = false, features = ["logging", "ring", "std", "tls12"] }
-rustls-pemfile = "2.2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.151"
 serde_path_to_error = "0.1"
