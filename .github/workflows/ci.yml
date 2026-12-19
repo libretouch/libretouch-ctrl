@@ -37,6 +37,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           path: libretouch-ctrl
+      # cargo fmt loads the workspace through cargo metadata, which has to
+      # resolve the path dependencies even though it does not format them.
+      - uses: actions/checkout@v5
+        with:
+          repository: libretouch/batahola
+          ref: main
+          path: batahola
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
