@@ -275,15 +275,14 @@ async fn serve_when_bus_arrives(inner: Arc<Mutex<Inner>>) -> zbus::Connection {
 
 async fn try_serve(inner: Arc<Mutex<Inner>>) -> Result<zbus::Connection> {
     let display = Display { inner };
+    // The builder reports every failure from build(): connecting to the
+    // system bus, requesting the bus name, or exporting the interface.
     connection::Builder::system()
-        .context("connect to the system bus")?
         .name(BUS_NAME)
-        .context("request the display bus name")?
         .serve_at(OBJECT_PATH, display)
-        .context("export the display interface")?
         .build()
         .await
-        .context("start serving")
+        .context("serve the display interface on the system bus")
 }
 
 /// Play the boot animation, and enforce the splash timeout.

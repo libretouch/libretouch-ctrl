@@ -2,7 +2,7 @@
 //!
 //! Declared here instead of taken from `batahola-ipc`, so that only the bus
 //! protocol couples the two repositories. `batahola-ipc` exposes zbus types —
-//! its generated proxies and the `OwnedValue` metadata map — and building
+//! its generated proxies and the `OwnedVariant` metadata map — and building
 //! against them would force libretouch-ctrl onto whatever zbus release
 //! Batahola uses. Only plain data comes from Batahola, through
 //! `batahola-core`, which does not depend on zbus.
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use batahola_core::{SourceId, TrackId, TrackMetadata};
 use serde::{Deserialize, Serialize};
-use zbus::zvariant::{OwnedValue, Type};
+use zbus::{OwnedVariant, Type};
 
 /// Bus name owned by the Batahola daemon.
 pub const DAEMON_BUS_NAME: &str = "org.batahola.Daemon";
@@ -28,7 +28,7 @@ pub const DAEMON_BUS_NAME: &str = "org.batahola.Daemon";
 pub const DAEMON_OBJECT_PATH: &str = "/org/batahola/Daemon";
 
 /// Track metadata as it travels over the bus: MPRIS-style keys in an `a{sv}`.
-pub type MetadataMap = HashMap<String, OwnedValue>;
+pub type MetadataMap = HashMap<String, OwnedVariant>;
 
 const KEY_TRACK_ID: &str = "mpris:trackid";
 const KEY_LENGTH: &str = "mpris:length";
@@ -160,12 +160,12 @@ pub fn decode_metadata(map: &MetadataMap) -> TrackMetadata {
 
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     use super::*;
 
-    fn entry(value: Value<'_>) -> OwnedValue {
-        OwnedValue::try_from(value).unwrap()
+    fn entry(value: Variant<'_>) -> OwnedVariant {
+        OwnedVariant::try_from(value).unwrap()
     }
 
     /// The signatures Batahola's `batahola-ipc` puts on the bus. A mismatch
@@ -180,24 +180,27 @@ mod tests {
     #[test]
     fn full_metadata_is_decoded() {
         let map = MetadataMap::from([
-            (KEY_SOURCE_ID.into(), entry(Value::from("radio"))),
-            (KEY_TRACK_ID.into(), entry(Value::from("station-1"))),
-            (KEY_TITLE.into(), entry(Value::from("Title"))),
-            (KEY_ARTIST.into(), entry(Value::from("Artist"))),
-            (KEY_ALBUM.into(), entry(Value::from("Album"))),
-            (KEY_ALBUM_ARTIST.into(), entry(Value::from("Album Artist"))),
-            (KEY_TRACK_NUMBER.into(), entry(Value::from(3_u32))),
-            (KEY_DISC_NUMBER.into(), entry(Value::from(1_u32))),
-            (KEY_YEAR.into(), entry(Value::from(1999_u32))),
-            (KEY_GENRE.into(), entry(Value::from("Jazz"))),
-            (KEY_LENGTH.into(), entry(Value::from(90_000_000_i64))),
+            (KEY_SOURCE_ID.into(), entry(Variant::from("radio"))),
+            (KEY_TRACK_ID.into(), entry(Variant::from("station-1"))),
+            (KEY_TITLE.into(), entry(Variant::from("Title"))),
+            (KEY_ARTIST.into(), entry(Variant::from("Artist"))),
+            (KEY_ALBUM.into(), entry(Variant::from("Album"))),
+            (
+                KEY_ALBUM_ARTIST.into(),
+                entry(Variant::from("Album Artist")),
+            ),
+            (KEY_TRACK_NUMBER.into(), entry(Variant::from(3_u32))),
+            (KEY_DISC_NUMBER.into(), entry(Variant::from(1_u32))),
+            (KEY_YEAR.into(), entry(Variant::from(1999_u32))),
+            (KEY_GENRE.into(), entry(Variant::from("Jazz"))),
+            (KEY_LENGTH.into(), entry(Variant::from(90_000_000_i64))),
             (
                 KEY_ART_URL.into(),
-                entry(Value::from("https://example.org/a.jpg")),
+                entry(Variant::from("https://example.org/a.jpg")),
             ),
             (
                 KEY_CONTAINER_PATH.into(),
-                entry(Value::from("stations/jazz")),
+                entry(Variant::from("stations/jazz")),
             ),
         ]);
 
@@ -232,10 +235,10 @@ mod tests {
     #[test]
     fn empty_strings_wrong_types_and_unknown_keys_are_skipped() {
         let map = MetadataMap::from([
-            (KEY_TITLE.into(), entry(Value::from(""))),
-            (KEY_ARTIST.into(), entry(Value::from(42_u32))),
-            (KEY_TRACK_NUMBER.into(), entry(Value::from(true))),
-            ("vendor:unknown".into(), entry(Value::from("ignored"))),
+            (KEY_TITLE.into(), entry(Variant::from(""))),
+            (KEY_ARTIST.into(), entry(Variant::from(42_u32))),
+            (KEY_TRACK_NUMBER.into(), entry(Variant::from(true))),
+            ("vendor:unknown".into(), entry(Variant::from("ignored"))),
         ]);
 
         assert_eq!(decode_metadata(&map), TrackMetadata::default());
@@ -244,7 +247,7 @@ mod tests {
     #[test]
     fn nonpositive_length_means_no_duration() {
         for micros in [0_i64, -1] {
-            let map = MetadataMap::from([(KEY_LENGTH.into(), entry(Value::from(micros)))]);
+            let map = MetadataMap::from([(KEY_LENGTH.into(), entry(Variant::from(micros)))]);
             assert_eq!(decode_metadata(&map).duration, None);
         }
     }

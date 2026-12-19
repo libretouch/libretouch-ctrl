@@ -41,7 +41,7 @@ toml = "1.1"
 tower = { version = "0.5.3", features = ["limit", "timeout", "util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zbus = { version = "5.18", default-features = false, features = ["tokio"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy", "service"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
