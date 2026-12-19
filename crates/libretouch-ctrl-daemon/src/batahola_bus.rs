@@ -4,19 +4,23 @@
 //! protocol couples the two repositories. `batahola-ipc` exposes zbus types —
 //! its generated proxies and the `OwnedVariant` metadata map — and building
 //! against them would force libretouch-ctrl onto whatever zbus release
-//! Batahola uses. Only plain data comes from Batahola, through
-//! `batahola-core`, which does not depend on zbus.
+//! Batahola uses. Nothing else from Batahola is compiled in either: the
+//! status and activation-cause codes and the metadata keys are decoded here,
+//! straight into libretouch-ctrl's own types, so this repository builds on
+//! its own.
 //!
-//! The declarations must match Batahola's `crates/batahola-ipc/src/`
-//! (`names.rs`, `proxy.rs`, `wire.rs` and `metadata.rs`). Only the part of
-//! `Control1` this daemon uses is declared; D-Bus does not require a client to
-//! know every member of an interface. The tests pin the wire signatures, so a
-//! drift in a struct shows up here rather than as a failed call on the device.
+//! The declarations must match Batahola's protocol: `crates/batahola-ipc/src/`
+//! (`names.rs`, `proxy.rs`, `wire.rs`, `metadata.rs`) and the `u8` codes of
+//! `PlaybackStatus` and `ActivationCause` in `crates/batahola-core/src/`. Only
+//! the part of `Control1` this daemon uses is declared; D-Bus does not
+//! require a client to know every member of an interface. The tests pin the
+//! wire signatures and the codes, so a drift shows up here rather than as a
+//! failed call or a wrong state on the device.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use batahola_core::{SourceId, TrackId, TrackMetadata};
+use libretouch_ctrl_core::{PlaybackStatus, TrackMetadata};
 use serde::{Deserialize, Serialize};
 use zbus::{OwnedVariant, Type};
 
@@ -36,13 +40,46 @@ const KEY_ART_URL: &str = "mpris:artUrl";
 const KEY_TITLE: &str = "xesam:title";
 const KEY_ARTIST: &str = "xesam:artist";
 const KEY_ALBUM: &str = "xesam:album";
-const KEY_ALBUM_ARTIST: &str = "xesam:albumArtist";
-const KEY_TRACK_NUMBER: &str = "xesam:trackNumber";
-const KEY_DISC_NUMBER: &str = "xesam:discNumber";
-const KEY_GENRE: &str = "xesam:genre";
-const KEY_YEAR: &str = "xesam:contentCreated";
-const KEY_SOURCE_ID: &str = "batahola:sourceId";
-const KEY_CONTAINER_PATH: &str = "batahola:containerPath";
+
+/// Why a source took the audio path, as carried by `SourceActivated`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationCause {
+    /// A person chose the source.
+    UserSelected,
+    /// The source started on its own, e.g. a phone began playing.
+    PluginInitiated,
+}
+
+impl ActivationCause {
+    /// Decode the wire code. Unknown values count as plugin-initiated, the
+    /// direction Batahola treats as conservative too.
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::UserSelected,
+            _ => Self::PluginInitiated,
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::UserSelected => 0,
+            Self::PluginInitiated => 1,
+        }
+    }
+}
+
+/// Decode the `Status` property. Unknown values read as stopped.
+#[must_use]
+pub const fn decode_status(value: u8) -> PlaybackStatus {
+    match value {
+        1 => PlaybackStatus::Playing,
+        2 => PlaybackStatus::Paused,
+        3 => PlaybackStatus::Buffering,
+        _ => PlaybackStatus::Stopped,
+    }
+}
 
 /// One source as advertised by the daemon (`ListSources`, `SourcesChanged`).
 ///
@@ -123,12 +160,7 @@ fn get_string(map: &MetadataMap, key: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-fn get_u32(map: &MetadataMap, key: &str) -> Option<u32> {
-    let value = map.get(key)?.try_clone().ok()?;
-    u32::try_from(value).ok()
-}
-
-/// Decode metadata received over the bus.
+/// Decode metadata received over the bus, keeping what the device shows.
 ///
 /// Never fails: wrongly typed and unknown entries are skipped, as Batahola's
 /// own decoder does.
@@ -142,19 +174,12 @@ pub fn decode_metadata(map: &MetadataMap) -> TrackMetadata {
         .map(|micros| Duration::from_micros(micros.unsigned_abs()));
 
     TrackMetadata {
-        source: get_string(map, KEY_SOURCE_ID).map(SourceId::new),
-        id: get_string(map, KEY_TRACK_ID).map(TrackId::new),
         title: get_string(map, KEY_TITLE),
         artist: get_string(map, KEY_ARTIST),
         album: get_string(map, KEY_ALBUM),
-        album_artist: get_string(map, KEY_ALBUM_ARTIST),
-        track_number: get_u32(map, KEY_TRACK_NUMBER),
-        disc_number: get_u32(map, KEY_DISC_NUMBER),
-        year: get_u32(map, KEY_YEAR),
-        genre: get_string(map, KEY_GENRE),
+        art_url: get_string(map, KEY_ART_URL),
         duration,
-        artwork_uri: get_string(map, KEY_ART_URL),
-        container_path: get_string(map, KEY_CONTAINER_PATH),
+        track_id: get_string(map, KEY_TRACK_ID),
     }
 }
 
@@ -177,51 +202,59 @@ mod tests {
         assert_eq!(MetadataMap::SIGNATURE.to_string(), "a{sv}");
     }
 
+    /// Batahola's `PlaybackStatus::as_u8` and `ActivationCause::as_u8`.
     #[test]
-    fn full_metadata_is_decoded() {
+    fn codes_match_batahola() {
+        assert_eq!(decode_status(0), PlaybackStatus::Stopped);
+        assert_eq!(decode_status(1), PlaybackStatus::Playing);
+        assert_eq!(decode_status(2), PlaybackStatus::Paused);
+        assert_eq!(decode_status(3), PlaybackStatus::Buffering);
+        assert_eq!(decode_status(200), PlaybackStatus::Stopped);
+
+        assert_eq!(ActivationCause::from_u8(0), ActivationCause::UserSelected);
+        assert_eq!(
+            ActivationCause::from_u8(1),
+            ActivationCause::PluginInitiated
+        );
+        assert_eq!(
+            ActivationCause::from_u8(9),
+            ActivationCause::PluginInitiated
+        );
+        for cause in [
+            ActivationCause::UserSelected,
+            ActivationCause::PluginInitiated,
+        ] {
+            assert_eq!(ActivationCause::from_u8(cause.as_u8()), cause);
+        }
+    }
+
+    #[test]
+    fn displayed_metadata_is_decoded() {
         let map = MetadataMap::from([
-            (KEY_SOURCE_ID.into(), entry(Variant::from("radio"))),
             (KEY_TRACK_ID.into(), entry(Variant::from("station-1"))),
             (KEY_TITLE.into(), entry(Variant::from("Title"))),
             (KEY_ARTIST.into(), entry(Variant::from("Artist"))),
             (KEY_ALBUM.into(), entry(Variant::from("Album"))),
-            (
-                KEY_ALBUM_ARTIST.into(),
-                entry(Variant::from("Album Artist")),
-            ),
-            (KEY_TRACK_NUMBER.into(), entry(Variant::from(3_u32))),
-            (KEY_DISC_NUMBER.into(), entry(Variant::from(1_u32))),
-            (KEY_YEAR.into(), entry(Variant::from(1999_u32))),
-            (KEY_GENRE.into(), entry(Variant::from("Jazz"))),
             (KEY_LENGTH.into(), entry(Variant::from(90_000_000_i64))),
             (
                 KEY_ART_URL.into(),
                 entry(Variant::from("https://example.org/a.jpg")),
             ),
-            (
-                KEY_CONTAINER_PATH.into(),
-                entry(Variant::from("stations/jazz")),
-            ),
+            // Batahola sends more than the device shows; extra keys are fine.
+            ("xesam:genre".into(), entry(Variant::from("Jazz"))),
         ]);
 
-        let decoded = decode_metadata(&map);
-
-        assert_eq!(decoded.source, Some(SourceId::new("radio")));
-        assert_eq!(decoded.id, Some(TrackId::new("station-1")));
-        assert_eq!(decoded.title.as_deref(), Some("Title"));
-        assert_eq!(decoded.artist.as_deref(), Some("Artist"));
-        assert_eq!(decoded.album.as_deref(), Some("Album"));
-        assert_eq!(decoded.album_artist.as_deref(), Some("Album Artist"));
-        assert_eq!(decoded.track_number, Some(3));
-        assert_eq!(decoded.disc_number, Some(1));
-        assert_eq!(decoded.year, Some(1999));
-        assert_eq!(decoded.genre.as_deref(), Some("Jazz"));
-        assert_eq!(decoded.duration, Some(Duration::from_secs(90)));
         assert_eq!(
-            decoded.artwork_uri.as_deref(),
-            Some("https://example.org/a.jpg")
+            decode_metadata(&map),
+            TrackMetadata {
+                title: Some("Title".into()),
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                art_url: Some("https://example.org/a.jpg".into()),
+                duration: Some(Duration::from_secs(90)),
+                track_id: Some("station-1".into()),
+            }
         );
-        assert_eq!(decoded.container_path.as_deref(), Some("stations/jazz"));
     }
 
     #[test]
@@ -233,12 +266,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_strings_wrong_types_and_unknown_keys_are_skipped() {
+    fn empty_strings_and_wrong_types_are_skipped() {
         let map = MetadataMap::from([
             (KEY_TITLE.into(), entry(Variant::from(""))),
             (KEY_ARTIST.into(), entry(Variant::from(42_u32))),
-            (KEY_TRACK_NUMBER.into(), entry(Variant::from(true))),
-            ("vendor:unknown".into(), entry(Variant::from("ignored"))),
+            (KEY_LENGTH.into(), entry(Variant::from("long"))),
         ]);
 
         assert_eq!(decode_metadata(&map), TrackMetadata::default());

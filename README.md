@@ -20,10 +20,11 @@ handoff, modesetting, legibility, and physical blanking have not been proven on
 a libretouch device. Optional adapters intentionally disabled in configuration
 are omitted from health state; only failures of enabled adapters are degraded.
 
-The current Batahola crates are not published and the local checkout does not
-identify a release revision, so `Cargo.toml` temporarily refers to
-`../../bth/batahola/crates/{batahola-core,batahola-ipc}`. A release build must
-replace those development paths with a pinned, reproducible Batahola revision.
+libretouch-ctrl talks to Batahola only over D-Bus and builds on its own: the
+client side of Batahola's `Control1` interface, including the status and
+activation codes and the metadata keys, is declared in
+`crates/libretouch-ctrl-daemon/src/batahola_bus.rs`, with tests pinning it to
+Batahola's protocol.
 
 A `PluginInitiated` wake stays a distinct path and deliberately does not call
 `Resume`, which could restore the old source over the newly activated one. It
