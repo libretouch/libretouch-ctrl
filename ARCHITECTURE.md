@@ -319,6 +319,55 @@ The server has request-size, connection-count, and rate limits suitable for
 the target. Secrets are never logged, and API errors expose stable codes while
 detailed causes stay in the journal.
 
+## Proposal: network interfaces as separate adapters
+
+*Status: proposal for review, not yet implemented.*
+
+Today the HTTPS API lives inside libretouch-ctrl, and Batahola ships its own
+unauthenticated `control-http` plugin for development. Two more network
+interfaces are wanted: a browser UI, so the device can be configured without
+an app, and MQTT for Home Assistant. Rather than growing libretouch-ctrl, each
+network interface becomes its own small process that only translates between
+its protocol and the daemons' D-Bus interfaces:
+
+| Process | Owns | Talks to |
+|---|---|---|
+| Batahola | Playback, sources, volume, and audio settings such as bass | Its `org.batahola.Control1` interface |
+| libretouch-ctrl | Hardware, operating mode, display, buttons, pairing window, presets and device settings | A new D-Bus interface of its own, alongside today's API |
+| libretouch-http | HTTPS JSON API, browser UI, TLS identity, client enrollment | Batahola and libretouch-ctrl over D-Bus |
+| libretouch-mqtt | Home Assistant discovery and state over MQTT, with broker credentials | Batahola and libretouch-ctrl over D-Bus |
+
+Why separate processes:
+
+- The network-facing code (TLS, authentication, parsing) leaves the process
+  that drives GPIO lines and the amplifier, so a fault there cannot take down
+  button handling or amplifier sequencing.
+- Each interface is optional: a device without MQTT simply does not run it,
+  with no feature switches inside one daemon.
+- Settings stay with the daemon that applies them, which also persists them.
+  The adapters keep only their own credentials, so every interface sees the
+  same state.
+- Each adapter restarts and updates on its own.
+
+What it costs, and how it is met:
+
+- libretouch-ctrl needs a D-Bus interface for what is now reachable only
+  through its HTTP API: operating mode, pairing window, presets, display and
+  device settings, with change signals.
+- Client enrollment stays tied to physical presence. The button window belongs
+  to libretouch-ctrl, so libretouch-http asks it over D-Bus to open an
+  enrollment window and learns when the user confirms; possession of network
+  access alone still cannot enroll a client.
+- Two more small processes. Their memory use must be measured on the 128 MB
+  devices before this is final.
+- The D-Bus proxies and data types the adapters share go into one small crate
+  instead of being written twice.
+
+Migration: libretouch-http takes over the existing `/api/v1` routes, TLS
+identity and stored client credentials unchanged, so enrolled clients keep
+working; libretouch-ctrl then drops its HTTP server. Batahola's `control-http`
+plugin stays a development tool and is not installed on devices.
+
 ## Firmware updates
 
 The network-facing daemon never opens MTD devices and never accepts an
