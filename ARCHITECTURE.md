@@ -321,7 +321,8 @@ detailed causes stay in the journal.
 
 ## Proposal: network interfaces as separate adapters
 
-*Status: proposal for review, not yet implemented.*
+*Status: agreed; not yet implemented. The HTTP part is specified in
+`docs/http-api.md`.*
 
 Today the HTTPS API lives inside libretouch-ctrl, and Batahola ships its own
 unauthenticated `control-http` plugin for development. Two more network
