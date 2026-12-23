@@ -38,6 +38,17 @@ describe('Api', () => {
     await expect(api.transport('next')).resolves.toBeUndefined();
   });
 
+  it('accepts an empty 202', async () => {
+    const { api } = recorder(202, undefined);
+    await expect(api.activateSource('radio')).resolves.toBeUndefined();
+  });
+
+  it('returns the enrollment a 202 carries', async () => {
+    const created = { id: 'abc', code: '123456', expires_in_s: 60 };
+    const { api } = recorder(202, created);
+    await expect(api.enroll('Laptop')).resolves.toEqual(created);
+  });
+
   it('encodes path and query parts', async () => {
     const { api, calls } = recorder(200, []);
     await api.browse('net radio', 'a/b?c');

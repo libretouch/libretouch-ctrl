@@ -63,9 +63,7 @@ export class Api {
       throw new ApiError(0, 'network', String(error));
     }
     if (!response.ok) throw await problem(response);
-    if (response.status === 204 || response.status === 202) {
-      return undefined as T;
-    }
+    // A 202 may or may not have a body: an enrollment's carries its code.
     const text = await response.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
