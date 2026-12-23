@@ -224,25 +224,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "batahola-core"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "batahola-ipc"
-version = "0.1.0"
-dependencies = [
- "batahola-core",
- "serde",
- "thiserror",
- "zbus",
-]
-
-[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -262,9 +243,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "bitvec"
@@ -962,7 +940,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64",
- "batahola-core",
  "drm",
  "embedded-graphics",
  "evdev",
@@ -1008,8 +985,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64",
- "batahola-core",
- "batahola-ipc",
  "clap",
  "futures-util",
  "http-body-util",

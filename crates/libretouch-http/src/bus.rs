@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use batahola_core::SourceCapabilities;
-use batahola_ipc::metadata;
 use futures_util::StreamExt as _;
 use libretouch_control_ipc::{ControlProxy, PresetEntry, mode, wifi};
 use tokio::sync::broadcast;
@@ -17,6 +15,7 @@ use zbus::Connection;
 use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
 
+use crate::batahola::{self, capability};
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
     Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView,
@@ -361,7 +360,7 @@ impl Device for CtrlBus {
 
 #[derive(Debug)]
 pub struct BataholaBus {
-    proxy: batahola_ipc::proxy::ControlProxy<'static>,
+    proxy: batahola::ControlProxy<'static>,
     /// Last reported position, in ms; `u64::MAX` for none.
     position_ms: Arc<AtomicU64>,
     changed: broadcast::Sender<&'static str>,
@@ -381,7 +380,7 @@ fn batahola_resources(property: &str) -> &'static [&'static str] {
 
 impl BataholaBus {
     pub async fn new(connection: &Connection) -> zbus::Result<Arc<Self>> {
-        let proxy = batahola_ipc::proxy::ControlProxy::builder(connection)
+        let proxy = batahola::ControlProxy::builder(connection)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;
@@ -392,9 +391,9 @@ impl BataholaBus {
         });
         tokio::spawn(watch_properties(
             connection.clone(),
-            batahola_ipc::names::DAEMON_BUS_NAME,
-            batahola_ipc::names::DAEMON_OBJECT_PATH,
-            batahola_ipc::names::CONTROL_INTERFACE,
+            batahola::DAEMON_BUS_NAME,
+            batahola::DAEMON_OBJECT_PATH,
+            batahola::CONTROL_INTERFACE,
             batahola_resources,
             &["playback", "volume", "sound", "sources"],
             bus.changed.clone(),
@@ -434,36 +433,29 @@ fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn item_view(map: &batahola_ipc::metadata::MetadataMap) -> ItemView {
-    let track = metadata::decode(map);
-    let id = track.id.as_ref().map(ToString::to_string);
+fn item_view(map: &batahola::MetadataMap) -> ItemView {
+    let item = batahola::decode(map);
     ItemView {
-        title: track
+        title: item
             .title
-            .clone()
-            .or_else(|| track.album.clone())
-            .or_else(|| id.clone())
+            .or(item.album)
+            .or_else(|| item.id.clone())
             .unwrap_or_default(),
-        subtitle: track
-            .artist
-            .clone()
-            .or_else(|| track.comment.clone())
-            .or_else(|| track.genre.clone()),
-        artwork_url: track.artwork_uri.clone(),
-        container_path: track.container_path.clone(),
-        url: track.url.clone(),
-        writable: track.writable,
-        id,
+        subtitle: item.artist.or(item.comment).or(item.genre),
+        artwork_url: item.artwork_url,
+        container_path: item.container_path,
+        url: item.url,
+        writable: item.writable,
+        id: item.id,
     }
 }
 
-fn edit_map(edit: &ItemEdit) -> batahola_ipc::metadata::MetadataMap {
-    metadata::encode(&batahola_core::TrackMetadata {
-        id: edit.item_id.clone().map(batahola_core::TrackId::new),
-        title: edit.title.clone(),
-        url: edit.url.clone(),
-        ..batahola_core::TrackMetadata::default()
-    })
+fn edit_map(edit: &ItemEdit) -> batahola::MetadataMap {
+    batahola::encode_edit(
+        edit.item_id.as_deref(),
+        edit.title.as_deref(),
+        edit.url.as_deref(),
+    )
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -475,7 +467,7 @@ fn level(volume: f64) -> u8 {
 impl Player for BataholaBus {
     async fn playback(&self) -> PortResult<PlaybackView> {
         let proxy = &self.proxy;
-        let track = metadata::decode(&proxy.metadata().await.map_err(port_error)?);
+        let track = batahola::decode(&proxy.metadata().await.map_err(port_error)?);
         let source = non_empty(proxy.active_source().await.map_err(port_error)?);
         let position = self.position_ms.load(Ordering::Relaxed);
         Ok(PlaybackView {
@@ -485,9 +477,9 @@ impl Player for BataholaBus {
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
-                artwork_url: track.artwork_uri.clone(),
+                artwork_url: track.artwork_url.clone(),
                 duration_ms: track.duration.map(millis),
-                live: track.is_live(),
+                live: track.duration.is_none(),
             },
             position_ms: (position != NO_POSITION).then_some(position),
         })
@@ -550,17 +542,14 @@ impl Player for BataholaBus {
             .await
             .map_err(port_error)?
             .into_iter()
-            .map(|source| {
-                let capabilities = SourceCapabilities::from_bits_truncate(source.capabilities);
-                SourceView {
-                    active: source.id == active,
-                    browsable: capabilities.contains(SourceCapabilities::BROWSE),
-                    searchable: capabilities.contains(SourceCapabilities::SEARCH),
-                    editable: capabilities.contains(SourceCapabilities::EDITABLE),
-                    connected: !capabilities.contains(SourceCapabilities::DISCONNECTED),
-                    name: source.display_name,
-                    id: source.id,
-                }
+            .map(|source| SourceView {
+                active: source.id == active,
+                browsable: source.can(capability::BROWSE),
+                searchable: source.can(capability::SEARCH),
+                editable: source.can(capability::EDITABLE),
+                connected: !source.can(capability::DISCONNECTED),
+                name: source.display_name,
+                id: source.id,
             })
             .collect())
     }

@@ -4,7 +4,7 @@
 //! [`Device`] is libretouch-ctrl (operating mode, name, presets, Bluetooth
 //! pairing window, confirmations at the device); [`Player`] is Batahola
 //! (playback, volume, sound, sources). The D-Bus implementations are in
-//! [`crate::bus`]; tests use the in-memory fakes in [`fake`].
+//! [`crate::bus`]; tests use the in-memory fakes in `fake`.
 //!
 //! Both report which resources changed as event names (see
 //! [`crate::events`]), so the event stream never polls.

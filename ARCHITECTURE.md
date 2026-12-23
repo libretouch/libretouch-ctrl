@@ -78,9 +78,12 @@ hardware.
 
 The daemon follows Batahola's Rust baseline: edition 2024, no project-owned
 `unsafe`, pedantic Clippy, thin LTO, `panic = "abort"`, and structured tracing.
-It uses Tokio and zbus and consumes Batahola's typed `batahola-core` and
-`batahola-ipc` crates rather than duplicating numeric status or activation
-values. Axum with rustls serves the network API. Hardware and service adapters
+It uses Tokio and zbus. Batahola is reached only over D-Bus: the daemon
+declares its own client side of `org.batahola.Control1` and decodes the
+status and activation codes and the metadata keys itself
+(`batahola_bus.rs`), with tests pinning them to Batahola's protocol, so the
+repository builds without any Batahola crate. Axum with rustls serves the
+network API. Hardware and service adapters
 sit behind narrow async traits so tests can replace each one independently.
 
 A single-thread Tokio runtime is the default for the AM335x. Blocking device

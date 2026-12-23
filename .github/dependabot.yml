@@ -1,7 +1,5 @@
 version: 2
 updates:
-  # Cargo is left out: the path dependencies on ../batahola are outside this
-  # repository, so Dependabot cannot resolve the workspace.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -10,3 +8,10 @@ updates:
     # (the clippy pin), not a version of the action; it is bumped by hand.
     ignore:
       - dependency-name: dtolnay/rust-toolchain
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: [minor, patch]

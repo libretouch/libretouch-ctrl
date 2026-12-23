@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::batahola_bus::{self, ControlProxy, DAEMON_BUS_NAME};
+use crate::batahola_bus::{
+    self, ActivationCause, ControlProxy, DAEMON_BUS_NAME, decode_metadata, decode_status,
+};
 use async_trait::async_trait;
-use batahola_core::{ActivationCause, PlaybackStatus as BataholaPlaybackStatus};
 use futures_util::{FutureExt as _, StreamExt as _};
 use libretouch_ctrl_core::{
-    AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, PlaybackStatus,
-    PositionAnchor, Subsystem, TrackMetadata,
+    AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, PositionAnchor, Subsystem,
 };
 use thiserror::Error;
 use tokio::sync::{RwLock, mpsc};
@@ -403,7 +403,7 @@ async fn connect_generation(
                 true
             }
             value = metadata_stream.next() => {
-                snapshot.playback.metadata = convert_metadata(&batahola_bus::decode_metadata(&value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?));
+                snapshot.playback.metadata = decode_metadata(&value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?);
                 true
             }
             value = volume.next() => {
@@ -503,7 +503,7 @@ async fn read_snapshot(
             available_sources: source_ids(&sources),
             volume: normalize_volume(volume),
             muted,
-            metadata: convert_metadata(&batahola_bus::decode_metadata(&metadata_map)),
+            metadata: decode_metadata(&metadata_map),
             position: None,
         },
     })
@@ -546,9 +546,8 @@ async fn apply_one_buffered_delta(
         snapshot.playback.active_source =
             nonempty(value.get().await.map_err(|_| PortError::Unavailable)?);
     } else if let Some(Some(value)) = metadata_stream.next().now_or_never() {
-        snapshot.playback.metadata = convert_metadata(&batahola_bus::decode_metadata(
-            &value.get().await.map_err(|_| PortError::Unavailable)?,
-        ));
+        snapshot.playback.metadata =
+            decode_metadata(&value.get().await.map_err(|_| PortError::Unavailable)?);
     } else if let Some(Some(value)) = volume.next().now_or_never() {
         snapshot.playback.volume =
             normalize_volume(value.get().await.map_err(|_| PortError::Unavailable)?);
@@ -570,32 +569,6 @@ async fn update_current(
     let mut slot = current.write().await;
     if let Some(value) = slot.as_mut().filter(|value| value.generation == generation) {
         value.snapshot.clone_from(snapshot);
-    }
-}
-
-fn decode_status(value: u8) -> PlaybackStatus {
-    let value = match value {
-        1 => BataholaPlaybackStatus::Playing,
-        2 => BataholaPlaybackStatus::Paused,
-        3 => BataholaPlaybackStatus::Buffering,
-        _ => BataholaPlaybackStatus::Stopped,
-    };
-    match value {
-        BataholaPlaybackStatus::Stopped => PlaybackStatus::Stopped,
-        BataholaPlaybackStatus::Playing => PlaybackStatus::Playing,
-        BataholaPlaybackStatus::Paused => PlaybackStatus::Paused,
-        BataholaPlaybackStatus::Buffering => PlaybackStatus::Buffering,
-    }
-}
-
-fn convert_metadata(value: &batahola_core::TrackMetadata) -> TrackMetadata {
-    TrackMetadata {
-        title: value.title.clone(),
-        artist: value.artist.clone(),
-        album: value.album.clone(),
-        art_url: value.artwork_uri.clone(),
-        duration: value.duration,
-        track_id: value.id.as_ref().map(ToString::to_string),
     }
 }
 
@@ -634,6 +607,8 @@ mod tests {
     use crate::batahola_bus::{DAEMON_OBJECT_PATH, MetadataMap};
     use tokio::sync::{Mutex, Notify};
     use zbus::object_server::SignalEmitter;
+
+    use libretouch_ctrl_core::PlaybackStatus;
 
     use super::*;
 
@@ -834,19 +809,6 @@ mod tests {
         })
         .await
         .expect("adapter connected")
-    }
-
-    #[test]
-    fn numeric_values_decode_through_batahola_domain_types() {
-        assert_eq!(decode_status(0), PlaybackStatus::Stopped);
-        assert_eq!(decode_status(1), PlaybackStatus::Playing);
-        assert_eq!(decode_status(2), PlaybackStatus::Paused);
-        assert_eq!(decode_status(3), PlaybackStatus::Buffering);
-        assert_eq!(decode_status(255), PlaybackStatus::Stopped);
-        assert_eq!(
-            ActivationCause::from_u8(1),
-            ActivationCause::PluginInitiated
-        );
     }
 
     #[test]
