@@ -37,6 +37,8 @@ fn port_error(error: zbus::Error) -> PortError {
             | fdo::Error::NoReply(detail) => return PortError::Unavailable(detail.clone()),
             fdo::Error::InvalidArgs(detail) => return PortError::Invalid(detail.clone()),
             fdo::Error::UnknownObject(_) => return PortError::NotFound,
+            // The generic error, whose text is all there is to it.
+            fdo::Error::Failed(detail) => return PortError::Failed(detail.clone()),
             other => return PortError::Failed(other.to_string()),
         },
         zbus::Error::InputOutput(_) | zbus::Error::Handshake(_) => {
@@ -51,7 +53,6 @@ fn port_error(error: zbus::Error) -> PortError {
         "org.freedesktop.DBus.Error.InvalidArgs" => PortError::Invalid(detail),
         "org.freedesktop.DBus.Error.UnknownObject" => PortError::NotFound,
         libretouch_control_ipc::errors::BUSY => PortError::Busy,
-        // The generic error, whose text is all there is to it.
         "org.freedesktop.DBus.Error.Failed" => PortError::Failed(detail),
         _ => PortError::Failed(format!("{name}: {detail}")),
     }

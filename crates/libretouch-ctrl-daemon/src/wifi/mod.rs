@@ -347,7 +347,10 @@ impl<'a> Worker<'a> {
     async fn handle(&mut self, request: Request) -> io::Result<()> {
         match request {
             Request::Scan(reply) => {
-                let _ = reply.send(self.scan().await);
+                self.pause_listening().await;
+                let result = self.scan().await;
+                self.resume_listening().await;
+                let _ = reply.send(result);
             }
             Request::Join {
                 ssid,
@@ -355,9 +358,14 @@ impl<'a> Worker<'a> {
                 hidden,
                 reply,
             } => {
+                self.pause_listening().await;
                 let result = self.join(&ssid, &password, hidden).await;
-                if result.is_ok() && self.setup.is_some() {
-                    self.setup_succeeded().await;
+                if self.setup.is_some() {
+                    if result.is_ok() {
+                        self.setup_succeeded().await;
+                    } else {
+                        self.resume_listening().await;
+                    }
                 }
                 let _ = reply.send(result);
                 self.refresh().await?;
@@ -561,7 +569,11 @@ impl<'a> Worker<'a> {
                 }
             }
         }
-        Ok(Joined::No)
+        Ok(if missed > 0 {
+            Joined::NotFound
+        } else {
+            Joined::No
+        })
     }
 
     async fn forget(&self, ssid: &str) -> Result<(), WifiError> {
@@ -665,6 +677,32 @@ impl<'a> Worker<'a> {
         Ok(WifiSetupView::EasyConnect {
             uri: uri.trim().into(),
         })
+    }
+
+    /// Whether the radio is waiting for a phone's Easy Connect call.
+    fn listening(&self) -> bool {
+        self.setup.as_ref().is_some_and(|setup| {
+            setup.method == WifiSetupMethod::EasyConnect
+                && !setup.joining
+                && setup.retry_at.is_none()
+        })
+    }
+
+    /// Listening keeps the radio, and everything else waits for it.
+    async fn pause_listening(&self) {
+        if self.listening() {
+            let _ = self.control.request("DPP_STOP_LISTEN").await;
+        }
+    }
+
+    /// Listen again, for the code already shown.
+    async fn resume_listening(&self) {
+        if self.listening() {
+            let _ = self
+                .control
+                .request(&format!("DPP_LISTEN {LISTEN_FREQUENCY} role=enrollee"))
+                .await;
+        }
     }
 
     fn socket(&self, name: &str) -> PathBuf {

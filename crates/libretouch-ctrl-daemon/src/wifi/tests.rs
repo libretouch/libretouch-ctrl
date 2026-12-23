@@ -282,6 +282,21 @@ async fn easy_connect_shows_the_code_and_then_the_network() {
     rig.shown(|view| matches!(view, WifiSetupView::EasyConnect { .. }))
         .await;
 
+    // The app looking for networks gets the radio, and gives it back.
+    rig.wifi.scan().await.unwrap();
+    {
+        let commands = rig.fake.commands.lock().unwrap();
+        let radio: Vec<_> = commands
+            .iter()
+            .map(|command| command.split(' ').next().unwrap())
+            .filter(|verb| matches!(*verb, "DPP_LISTEN" | "DPP_STOP_LISTEN" | "SCAN"))
+            .collect();
+        assert_eq!(
+            radio,
+            ["DPP_LISTEN", "DPP_STOP_LISTEN", "SCAN", "DPP_LISTEN"]
+        );
+    }
+
     // The phone sends the network; wpa_supplicant stores and joins it.
     rig.emit("<3>DPP-CONF-RECEIVED ").await;
     rig.shown(|view| matches!(view, WifiSetupView::Connecting))
