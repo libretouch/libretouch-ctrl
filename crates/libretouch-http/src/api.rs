@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::clients::{ClientKind, ClientStore};
 use crate::enroll::{EnrollError, Enrollments, Poll};
 use crate::events::Streams;
-use crate::ports::{BASS_MAX, BASS_MIN, Device, Mode, Player, Transport};
+use crate::ports::{BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, Player, Transport};
 use crate::problem::Problem;
 
 /// Name of the browser session cookie.
@@ -120,7 +120,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sound", get(get_sound).patch(patch_sound))
         .route("/api/v1/sources", get(get_sources))
         .route("/api/v1/sources/{id}/activate", post(activate_source))
-        .route("/api/v1/sources/{id}/items", get(browse))
+        .route("/api/v1/sources/{id}/items", get(browse).post(add_item))
+        .route(
+            "/api/v1/sources/{id}/items/{item}",
+            axum::routing::patch(update_item).delete(remove_item),
+        )
         .route("/api/v1/sources/{id}/items/play", post(play_item))
         .route("/api/v1/sources/{id}/search", get(search))
         .route("/api/v1/presets", get(get_presets))
@@ -400,6 +404,87 @@ async fn play_item(
         return Err(Problem::invalid("item_id must not be empty"));
     }
     state.player.play_item(&id, &request.item_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An item of the same source to copy, or a new one by title and url.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddRequest {
+    path: String,
+    #[serde(default)]
+    item_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Added {
+    id: String,
+}
+
+async fn add_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(request): Body<AddRequest>,
+) -> Result<Response, Problem> {
+    let copies = request.item_id.is_some();
+    let describes = request.title.is_some() && request.url.is_some();
+    if copies == (request.title.is_some() || request.url.is_some()) || !(copies || describes) {
+        return Err(Problem::invalid("give either item_id, or title and url"));
+    }
+    let edit = ItemEdit {
+        item_id: request.item_id,
+        title: request.title,
+        url: request.url,
+    };
+    let id = state.player.add_item(&id, &request.path, &edit).await?;
+    Ok((StatusCode::CREATED, Json(Added { id })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+async fn update_item(
+    State(state): State<AppState>,
+    Path((id, item)): Path<(String, String)>,
+    Query(query): Query<BrowseQuery>,
+    Body(request): Body<UpdateRequest>,
+) -> Result<StatusCode, Problem> {
+    // Empty is not absent, but would not survive the bus.
+    if [&request.title, &request.url]
+        .into_iter()
+        .flatten()
+        .any(|value| value.trim().is_empty())
+    {
+        return Err(Problem::invalid("title and url must not be empty"));
+    }
+    let changes = ItemEdit {
+        item_id: None,
+        title: request.title,
+        url: request.url,
+    };
+    state
+        .player
+        .update_item(&id, &query.path, &item, &changes)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_item(
+    State(state): State<AppState>,
+    Path((id, item)): Path<(String, String)>,
+    Query(query): Query<BrowseQuery>,
+) -> Result<StatusCode, Problem> {
+    state.player.remove_item(&id, &query.path, &item).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -698,6 +783,9 @@ pub const ROUTES: &[&str] = &[
     "GET /api/v1/sources",
     "POST /api/v1/sources/{id}/activate",
     "GET /api/v1/sources/{id}/items",
+    "POST /api/v1/sources/{id}/items",
+    "PATCH /api/v1/sources/{id}/items/{item}",
+    "DELETE /api/v1/sources/{id}/items/{item}",
     "POST /api/v1/sources/{id}/items/play",
     "GET /api/v1/sources/{id}/search",
     "GET /api/v1/presets",

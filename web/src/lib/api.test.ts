@@ -38,6 +38,13 @@ describe('Api', () => {
     await expect(api.transport('next')).resolves.toBeUndefined();
   });
 
+  it('addresses an item within its list', async () => {
+    const { api, calls } = recorder(204, undefined);
+    await api.removeItem('radio', '/my', 'rb:1/2');
+    expect(calls[0].init.method).toBe('DELETE');
+    expect(calls[0].url).toBe('/api/v1/sources/radio/items/rb%3A1%2F2?path=%2Fmy');
+  });
+
   it('accepts an empty 202', async () => {
     const { api } = recorder(202, undefined);
     await expect(api.activateSource('radio')).resolves.toBeUndefined();

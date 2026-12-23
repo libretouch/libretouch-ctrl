@@ -210,6 +210,59 @@ async fn transport_seek_and_sources() {
 }
 
 #[tokio::test]
+async fn items_are_added_changed_and_removed() {
+    let h = Harness::new("http-items");
+    let items = "/api/v1/sources/radio/items";
+    for body in [
+        json!({"path": "/my", "item_id": "rb:1"}),
+        json!({"path": "/my", "title": "Mine", "url": "http://a.example/"}),
+    ] {
+        let (status, body) = h.call(Method::POST, items, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["id"], "my:1");
+    }
+    for body in [
+        json!({"path": "/my"}),
+        json!({"path": "/my", "title": "No address"}),
+        json!({"path": "/my", "item_id": "rb:1", "title": "Both", "url": "http://a.example/"}),
+    ] {
+        let (status, _) = h.call(Method::POST, items, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    let one = "/api/v1/sources/radio/items/my%3A1?path=%2Fmy";
+    let rename = Some(json!({"title": "Ours"}));
+    assert_eq!(
+        h.call(Method::PATCH, one, rename).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        h.call(Method::PATCH, one, Some(json!({"title": " "})))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        h.call(Method::DELETE, one, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        h.call(
+            Method::DELETE,
+            "/api/v1/sources/radio/items/x?path=%2Fmy",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let edits = h.player.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 4);
+    assert!(edits[2].starts_with("update radio /my my:1"));
+    assert_eq!(edits[3], "remove radio /my my:1");
+}
+
+#[tokio::test]
 async fn presets_are_assigned_activated_and_cleared() {
     let h = Harness::new("http-presets");
     let (status, body) = h

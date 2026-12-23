@@ -155,6 +155,8 @@ pub fn decode_metadata(map: &MetadataMap) -> TrackMetadata {
         duration,
         artwork_uri: get_string(map, KEY_ART_URL),
         container_path: get_string(map, KEY_CONTAINER_PATH),
+        // Only browse results carry the rest, and nothing here browses.
+        ..TrackMetadata::default()
     }
 }
 

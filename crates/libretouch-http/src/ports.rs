@@ -105,12 +105,15 @@ pub const BASS_MIN: i32 = -9;
 pub const BASS_MAX: i32 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // the API's flags, independent of each other
 pub struct SourceView {
     pub id: String,
     pub name: String,
     pub active: bool,
     pub browsable: bool,
     pub searchable: bool,
+    /// Whether it has a list the user can edit; see [`ItemView::writable`].
+    pub editable: bool,
 }
 
 /// A browse or search result.
@@ -124,6 +127,20 @@ pub struct ItemView {
     pub artwork_url: Option<String>,
     /// The `path` to browse into, for a container.
     pub container_path: Option<String>,
+    /// The address of the media, for an item the user can edit.
+    pub url: Option<String>,
+    /// A container items can be added to, or an item that can be changed and
+    /// removed.
+    pub writable: bool,
+}
+
+/// What to add to a list, or change in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemEdit {
+    /// An item of the same source to copy; only when adding.
+    pub item_id: Option<String>,
+    pub title: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -235,6 +252,16 @@ pub trait Player: Send + Sync + 'static {
     async fn browse(&self, id: &str, path: &str) -> PortResult<Vec<ItemView>>;
     async fn search(&self, id: &str, query: &str, limit: u32) -> PortResult<Vec<ItemView>>;
     async fn play_item(&self, id: &str, item_id: &str) -> PortResult<()>;
+    /// Add to the list at `path`; returns the new item's id.
+    async fn add_item(&self, id: &str, path: &str, item: &ItemEdit) -> PortResult<String>;
+    async fn update_item(
+        &self,
+        id: &str,
+        path: &str,
+        item_id: &str,
+        changes: &ItemEdit,
+    ) -> PortResult<()>;
+    async fn remove_item(&self, id: &str, path: &str, item_id: &str) -> PortResult<()>;
     /// Names of the resources that changed.
     fn changes(&self) -> broadcast::Receiver<&'static str>;
 }
@@ -422,6 +449,8 @@ pub mod fake {
         pub active: Mutex<Option<String>>,
         pub transports: Mutex<Vec<Transport>>,
         pub played: Mutex<Vec<(String, String)>>,
+        /// Edits of item lists, as text.
+        pub edits: Mutex<Vec<String>>,
         pub changed: broadcast::Sender<&'static str>,
     }
 
@@ -437,6 +466,7 @@ pub mod fake {
                 active: Mutex::new(None),
                 transports: Mutex::new(Vec::new()),
                 played: Mutex::new(Vec::new()),
+                edits: Mutex::default(),
                 changed: broadcast::channel(64).0,
             }
         }
@@ -496,6 +526,7 @@ pub mod fake {
                     active: active.as_deref() == Some(*id),
                     browsable: false,
                     searchable: false,
+                    editable: false,
                 })
                 .collect())
         }
@@ -516,6 +547,36 @@ pub mod fake {
         }
         async fn search(&self, id: &str, _query: &str, _limit: u32) -> PortResult<Vec<ItemView>> {
             self.browse(id, "").await
+        }
+        async fn add_item(&self, id: &str, path: &str, item: &ItemEdit) -> PortResult<String> {
+            self.edits
+                .lock()
+                .unwrap()
+                .push(format!("add {id} {path} {item:?}"));
+            Ok("my:1".into())
+        }
+        async fn update_item(
+            &self,
+            id: &str,
+            path: &str,
+            item_id: &str,
+            changes: &ItemEdit,
+        ) -> PortResult<()> {
+            self.edits
+                .lock()
+                .unwrap()
+                .push(format!("update {id} {path} {item_id} {changes:?}"));
+            Ok(())
+        }
+        async fn remove_item(&self, id: &str, path: &str, item_id: &str) -> PortResult<()> {
+            if item_id != "my:1" {
+                return Err(PortError::NotFound);
+            }
+            self.edits
+                .lock()
+                .unwrap()
+                .push(format!("remove {id} {path} {item_id}"));
+            Ok(())
         }
         async fn play_item(&self, id: &str, item_id: &str) -> PortResult<()> {
             self.played

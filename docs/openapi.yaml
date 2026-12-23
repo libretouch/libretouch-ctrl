@@ -177,6 +177,71 @@ paths:
         "200": { $ref: "#/components/responses/Items" }
         default: { $ref: "#/components/responses/Problem" }
 
+    post:
+      summary: Add an item to a list the user can edit
+      description: |
+        `path` is a container marked `writable`. Give `item_id` to copy an
+        item of the same source, such as a station found in the directory, or
+        `title` and `url` for a new one.
+      parameters: [{ $ref: "#/components/parameters/SourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path: { type: string }
+                item_id: { type: string }
+                title: { type: string }
+                url: { type: string }
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources/{id}/items/{item}:
+    parameters:
+      - { $ref: "#/components/parameters/SourceId" }
+      - name: item
+        in: path
+        required: true
+        schema: { type: string }
+      - name: path
+        in: query
+        required: true
+        description: The `writable` container the item is in.
+        schema: { type: string }
+    patch:
+      summary: Change an item marked `writable`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1 }
+                url: { type: string, minLength: 1 }
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Remove an item marked `writable`
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
   /sources/{id}/items/play:
     post:
       summary: Play an item of a source
@@ -497,22 +562,25 @@ components:
         bass: { type: integer, minimum: -9, maximum: 0, description: "Bass cut in steps of about 1.1 dB; 0 is flat" }
     Source:
       type: object
-      required: [id, name, active, browsable, searchable]
+      required: [id, name, active, browsable, searchable, editable]
       properties:
         id: { type: string }
         name: { type: string }
         active: { type: boolean }
         browsable: { type: boolean }
         searchable: { type: boolean }
+        editable: { type: boolean, description: "Has a list the user can edit; its container is marked `writable`" }
     Item:
       type: object
-      required: [title]
+      required: [title, writable]
       properties:
         id: { type: [string, "null"], description: "What /items/play takes; null for a container that cannot be played whole" }
         title: { type: string }
         subtitle: { type: [string, "null"] }
         artwork_url: { type: [string, "null"] }
         container_path: { type: [string, "null"], description: "The path to browse into, for a container" }
+        url: { type: [string, "null"], description: "The media's address, for an item the user can edit" }
+        writable: { type: boolean, description: "A container items can be added to, or an item that can be changed and removed" }
     Preset:
       type: object
       required: [slot, availability]

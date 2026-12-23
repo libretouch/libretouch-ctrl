@@ -83,7 +83,7 @@ impl From<PortError> for Problem {
             PortError::Busy => Self::new(StatusCode::CONFLICT, "busy"),
             PortError::Failed(detail) => {
                 tracing::warn!(%detail, "a daemon call failed");
-                Self::new(StatusCode::BAD_GATEWAY, "upstream_failed")
+                Self::new(StatusCode::BAD_GATEWAY, "upstream_failed").detail(detail)
             }
         }
     }

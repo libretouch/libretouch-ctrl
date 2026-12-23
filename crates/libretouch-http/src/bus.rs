@@ -18,9 +18,9 @@ use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
 
 use crate::ports::{
-    API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemView, Mode, Outcome,
-    PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView, SoundView,
-    SourceView, TrackView, Transport, VolumeView,
+    API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
+    Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView,
+    SoundView, SourceView, TrackView, Transport, VolumeView,
 };
 
 /// Map a D-Bus failure onto what the API reports. By value, to fit
@@ -51,6 +51,8 @@ fn port_error(error: zbus::Error) -> PortError {
         "org.freedesktop.DBus.Error.InvalidArgs" => PortError::Invalid(detail),
         "org.freedesktop.DBus.Error.UnknownObject" => PortError::NotFound,
         libretouch_control_ipc::errors::BUSY => PortError::Busy,
+        // The generic error, whose text is all there is to it.
+        "org.freedesktop.DBus.Error.Failed" => PortError::Failed(detail),
         _ => PortError::Failed(format!("{name}: {detail}")),
     }
 }
@@ -368,11 +370,26 @@ fn item_view(map: &batahola_ipc::metadata::MetadataMap) -> ItemView {
             .or_else(|| track.album.clone())
             .or_else(|| id.clone())
             .unwrap_or_default(),
-        subtitle: track.artist.clone(),
+        subtitle: track
+            .artist
+            .clone()
+            .or_else(|| track.comment.clone())
+            .or_else(|| track.genre.clone()),
         artwork_url: track.artwork_uri.clone(),
         container_path: track.container_path.clone(),
+        url: track.url.clone(),
+        writable: track.writable,
         id,
     }
+}
+
+fn edit_map(edit: &ItemEdit) -> batahola_ipc::metadata::MetadataMap {
+    metadata::encode(&batahola_core::TrackMetadata {
+        id: edit.item_id.clone().map(batahola_core::TrackId::new),
+        title: edit.title.clone(),
+        url: edit.url.clone(),
+        ..batahola_core::TrackMetadata::default()
+    })
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -465,6 +482,7 @@ impl Player for BataholaBus {
                     active: source.id == active,
                     browsable: capabilities.contains(SourceCapabilities::BROWSE),
                     searchable: capabilities.contains(SourceCapabilities::SEARCH),
+                    editable: capabilities.contains(SourceCapabilities::EDITABLE),
                     name: source.display_name,
                     id: source.id,
                 }
@@ -496,6 +514,33 @@ impl Player for BataholaBus {
             .iter()
             .map(item_view)
             .collect())
+    }
+
+    async fn add_item(&self, id: &str, path: &str, item: &ItemEdit) -> PortResult<String> {
+        self.proxy
+            .add_item(id, path, edit_map(item))
+            .await
+            .map_err(port_error)
+    }
+
+    async fn update_item(
+        &self,
+        id: &str,
+        path: &str,
+        item_id: &str,
+        changes: &ItemEdit,
+    ) -> PortResult<()> {
+        self.proxy
+            .update_item(id, path, item_id, edit_map(changes))
+            .await
+            .map_err(port_error)
+    }
+
+    async fn remove_item(&self, id: &str, path: &str, item_id: &str) -> PortResult<()> {
+        self.proxy
+            .remove_item(id, path, item_id)
+            .await
+            .map_err(port_error)
     }
 
     async fn play_item(&self, id: &str, item_id: &str) -> PortResult<()> {

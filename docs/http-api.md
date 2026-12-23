@@ -109,10 +109,12 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PATCH /api/v1/volume` | `{ level?, muted? }` |
 | `GET /api/v1/sound` | `{ bass: -9..0 }` |
 | `PATCH /api/v1/sound` | `{ bass }` |
-| `GET /api/v1/sources` | `[ { id, name, active, browsable, searchable } ]` |
+| `GET /api/v1/sources` | `[ { id, name, active, browsable, searchable, editable } ]` |
 | `POST /api/v1/sources/{id}/activate` | 204 |
 | `GET /api/v1/sources/{id}/items?path=` | `[ item ]` |
 | `GET /api/v1/sources/{id}/search?q=&limit=` | `[ item ]` |
+| `POST /api/v1/sources/{id}/items` | `{ path, item_id }` or `{ path, title, url }`: add to a `writable` list |
+| `PATCH`, `DELETE /api/v1/sources/{id}/items/{item}?path=` | `{ title?, url? }`: change or remove a `writable` item |
 | `POST /api/v1/sources/{id}/items/play` | `{ item_id }` |
 | `GET /api/v1/presets` | `[ { slot: 1..6, source_id, item_id, title, subtitle, availability } ]` |
 | `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle? }` |

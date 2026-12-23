@@ -48,6 +48,7 @@ export interface Source {
   active: boolean;
   browsable: boolean;
   searchable: boolean;
+  editable: boolean;
 }
 
 export interface Item {
@@ -56,6 +57,8 @@ export interface Item {
   subtitle: string | null;
   artwork_url: string | null;
   container_path: string | null;
+  url: string | null;
+  writable: boolean;
 }
 
 export type Availability = 'available' | 'unavailable' | 'empty';

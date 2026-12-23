@@ -42,7 +42,7 @@
 {:else}
   <section class="card stack">
     {#if playback?.track.artwork_url}
-      <img class="artwork" src={playback.track.artwork_url} alt="" />
+      <img class="artwork" src={playback.track.artwork_url} alt="" referrerpolicy="no-referrer" />
     {/if}
     <div>
       <p class="muted ellipsis">{sourceName || 'No source'}</p>
@@ -53,6 +53,8 @@
         <p class="muted">
           {clock(playback.position_ms)} / {clock(playback.track.duration_ms)}
         </p>
+      {:else if playback?.status === 'buffering'}
+        <p class="muted">Connecting…</p>
       {:else if playback?.track.live && playback.status !== 'stopped'}
         <p class="muted">Live</p>
       {/if}

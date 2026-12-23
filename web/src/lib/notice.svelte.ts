@@ -29,6 +29,8 @@ export function describe(error: unknown): string {
       return 'The speaker is not ready. Try again in a moment.';
     case 'busy':
       return 'Something else is waiting for confirmation on the speaker.';
+    case 'not_found':
+      return 'That is not there any more.';
     case 'network':
       return 'The speaker cannot be reached.';
     case 'rate_limited':

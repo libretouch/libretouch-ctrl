@@ -95,6 +95,22 @@ export class Api {
     this.request<void>('POST', `/sources/${encodeURIComponent(id)}/items/play`, {
       item_id,
     });
+  /** Copy an item of the source into one of its writable lists. */
+  saveItem = (id: string, path: string, item_id: string) =>
+    this.request<{ id: string }>('POST', this.items(id), { path, item_id });
+  addItem = (id: string, path: string, title: string, url: string) =>
+    this.request<{ id: string }>('POST', this.items(id), { path, title, url });
+  updateItem = (
+    id: string,
+    path: string,
+    item_id: string,
+    change: { title?: string; url?: string },
+  ) => this.request<void>('PATCH', this.item(id, path, item_id), change);
+  removeItem = (id: string, path: string, item_id: string) =>
+    this.request<void>('DELETE', this.item(id, path, item_id));
+  private items = (id: string) => `/sources/${encodeURIComponent(id)}/items`;
+  private item = (id: string, path: string, item_id: string) =>
+    `${this.items(id)}/${encodeURIComponent(item_id)}?path=${encodeURIComponent(path)}`;
   assignPreset = (slot: number, preset: Omit<Preset, 'slot' | 'availability'>) =>
     this.request<Preset>('PUT', `/presets/${slot}`, {
       source_id: preset.source_id,
