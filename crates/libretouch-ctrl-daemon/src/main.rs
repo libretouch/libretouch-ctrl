@@ -1,7 +1,6 @@
 #![deny(unsafe_code)]
 
 mod amplifier;
-mod api;
 mod batahola;
 mod batahola_bus;
 mod bluetooth;
@@ -13,7 +12,6 @@ mod displayd;
 mod input;
 mod persistence;
 mod ports;
-mod tls;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,21 +37,19 @@ async fn main() -> Result<()> {
         .map_err(|error| anyhow::anyhow!("initialize tracing: {error}"))?;
 
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some((name, data_dir)) = provision_arguments(&arguments)? {
-        let (id, token) = persistence::provision_offline(&data_dir, &name)?;
-        println!("client_id={id}\nbearer_token={token}");
-        return Ok(());
-    }
     let config_path = config_path(arguments.into_iter())?;
     let config = Config::load(&config_path)?;
+    if config.legacy_api.is_some() {
+        tracing::warn!(
+            "ignoring [api]: the HTTPS API is served by libretouch-http now; remove the table"
+        );
+    }
     tracing::info!(
         path = %config_path.display(),
         input_enabled = config.input.enabled,
         amplifier_enabled = config.amplifier.enabled,
         amplifier_active_high = config.amplifier.standby_active_high,
         display_enabled = config.display.enabled,
-        api_enabled = config.api.enabled,
-        api_bind = %config.api.bind,
         "configuration loaded"
     );
 
@@ -67,38 +63,6 @@ async fn main() -> Result<()> {
     let (display_queue, display_receiver) = display::DisplayQueue::new();
     let (persistence, loaded) =
         persistence::PersistenceHandle::start(config.persistence.data_dir.clone());
-    let mut api_startup_error = None;
-    let identity = if config.api.enabled {
-        if loaded.is_err() {
-            api_startup_error = Some(EffectError {
-                code: "persistence_dependency".into(),
-                detail: "persistent state is unavailable".into(),
-            });
-            None
-        } else {
-            match tls::load_or_generate(&config.persistence.data_dir, &config.api.subject_alt_names)
-            {
-                Ok(identity) => Some(identity),
-                Err(error) => {
-                    tracing::error!(%error, "TLS identity unavailable");
-                    api_startup_error = Some(EffectError {
-                        code: "tls_identity".into(),
-                        detail: error.to_string(),
-                    });
-                    None
-                }
-            }
-        }
-    } else {
-        None
-    };
-    let pairing = identity.as_ref().map(|identity| {
-        api::PairingManager::new(
-            identity.fingerprint.clone(),
-            std::time::Duration::from_secs(config.api.pairing_window_seconds),
-            config.display.enabled,
-        )
-    });
     let bluetooth = config
         .bluetooth
         .enabled
@@ -112,16 +76,12 @@ async fn main() -> Result<()> {
             amplifier,
             display: config.display.enabled.then_some(display_queue.clone()),
             persistence: persistence.clone(),
-            pairing: pairing.clone(),
             bluetooth: bluetooth.clone(),
             confirmations: confirmations.clone(),
         }),
     );
     if let Some(bluetooth) = &bluetooth {
         bluetooth.attach_coordinator(coordinator.clone());
-    }
-    if let Some(pairing) = &pairing {
-        pairing.attach_coordinator(coordinator.clone());
     }
     persistence.attach_coordinator(coordinator.clone());
     if config.control.enabled {
@@ -226,48 +186,6 @@ async fn main() -> Result<()> {
         display_queue.enqueue(coordinator.subscribe().borrow().clone());
         display::spawn(&config.display, display_receiver, coordinator.clone());
     }
-    if config.api.enabled {
-        if let (Some(identity), Some(pairing)) = (identity, pairing) {
-            match api::spawn(
-                &config.api,
-                identity,
-                persistence.clone(),
-                coordinator.clone(),
-                pairing,
-            )
-            .await
-            {
-                Ok(_task) => {
-                    coordinator
-                        .send_acknowledged(Event::AdapterStatus {
-                            subsystem: Subsystem::Api,
-                            status: AdapterStatus::Available,
-                        })
-                        .await?;
-                }
-                Err(error) => {
-                    coordinator
-                        .send_acknowledged(Event::AdapterStatus {
-                            subsystem: Subsystem::Api,
-                            status: AdapterStatus::Unavailable(EffectError {
-                                code: "bind_failed".into(),
-                                detail: error.to_string(),
-                            }),
-                        })
-                        .await?;
-                }
-            }
-        } else {
-            coordinator
-                .send_acknowledged(Event::AdapterStatus {
-                    subsystem: Subsystem::Api,
-                    status: AdapterStatus::Unavailable(api_startup_error.unwrap_or_else(|| {
-                        EffectError::unavailable("API startup dependency is unavailable")
-                    })),
-                })
-                .await?;
-        }
-    }
     while startup_state.borrow().revision == 0 {
         startup_state
             .changed()
@@ -341,29 +259,6 @@ fn config_path(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Resul
         anyhow::bail!("usage: libretouch-ctrl [--config PATH]");
     }
     Ok(PathBuf::from(path))
-}
-
-fn provision_arguments(arguments: &[std::ffi::OsString]) -> Result<Option<(String, PathBuf)>> {
-    if arguments
-        .first()
-        .is_none_or(|argument| argument != "--provision-client")
-    {
-        return Ok(None);
-    }
-    let name = arguments
-        .get(1)
-        .context("--provision-client requires a client name")?
-        .to_string_lossy()
-        .into_owned();
-    if name.trim().is_empty() || name.len() > 64 {
-        anyhow::bail!("client name must be non-empty and at most 64 bytes");
-    }
-    let data_dir = match arguments.get(2..).unwrap_or_default() {
-        [] => PathBuf::from("/var/lib/libretouch-ctrl"),
-        [flag, path] if flag == "--data-dir" => PathBuf::from(path),
-        _ => anyhow::bail!("usage: libretouch-ctrl --provision-client NAME [--data-dir PATH]"),
-    };
-    Ok(Some((name, data_dir)))
 }
 
 async fn shutdown_signal() -> Result<()> {

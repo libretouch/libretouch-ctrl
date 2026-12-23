@@ -42,12 +42,6 @@ pub enum Effect {
     },
     Render,
     Persist(PersistentState),
-    OpenApiPairing {
-        operation: OperationId,
-    },
-    CloseApiPairing {
-        operation: OperationId,
-    },
     OpenBluetoothPairing {
         operation: OperationId,
         duration: Duration,

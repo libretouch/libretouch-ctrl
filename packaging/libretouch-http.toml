@@ -1,0 +1,11 @@
+# libretouch-http configuration. Every key is optional.
+
+[http]
+# Extra names for the device certificate, besides libretouch.local.
+subject_alt_names = []
+# Concurrent connections, event streams included.
+max_connections = 32
+
+[web]
+# Where the browser app is installed.
+root = "/usr/share/libretouch-http/web"

@@ -6,7 +6,6 @@ use libretouch_ctrl_core::{
 };
 
 use crate::amplifier::{AmplifierPort, effect_error as amplifier_effect_error};
-use crate::api::PairingManager;
 use crate::batahola::{BataholaPort, PortError};
 use crate::bluetooth::BluetoothManager;
 use crate::display::DisplayQueue;
@@ -51,8 +50,6 @@ impl EffectDispatcher for NoopPorts {
             }
             Effect::Render
             | Effect::Persist(_)
-            | Effect::OpenApiPairing { .. }
-            | Effect::CloseApiPairing { .. }
             | Effect::OpenBluetoothPairing { .. }
             | Effect::CloseBluetoothPairing { .. }
             | Effect::ConfirmationResolved { .. }
@@ -72,7 +69,6 @@ pub struct Ports {
     pub amplifier: Option<Arc<dyn AmplifierPort>>,
     pub display: Option<DisplayQueue>,
     pub persistence: PersistenceHandle,
-    pub pairing: Option<PairingManager>,
     pub bluetooth: Option<BluetoothManager>,
     /// Where confirmation outcomes go: the D-Bus interface's signal.
     pub confirmations: tokio::sync::broadcast::Sender<(String, ConfirmationOutcome)>,
@@ -145,25 +141,6 @@ impl EffectDispatcher for Ports {
                             detail: error.to_string(),
                         }),
                     }];
-                }
-                Vec::new()
-            }
-            Effect::OpenApiPairing { operation } => {
-                if !matches!(
-                    state.display,
-                    libretouch_ctrl_core::DisplayState::Visible
-                        | libretouch_ctrl_core::DisplayState::Blank
-                ) {
-                    return vec![Event::ApiPairingClosed { operation }];
-                }
-                self.pairing.as_ref().map_or_else(
-                    || vec![Event::ApiPairingClosed { operation }],
-                    |pairing| pairing.open(operation),
-                )
-            }
-            Effect::CloseApiPairing { operation } => {
-                if let Some(pairing) = &self.pairing {
-                    pairing.close(operation);
                 }
                 Vec::new()
             }

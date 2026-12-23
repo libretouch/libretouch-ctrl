@@ -18,7 +18,6 @@ enum Action {
     Volume(VolumeDirection),
     SelectSource(String),
     Preset(PresetSlot),
-    BeginApiPairing,
     BeginBluetoothPairing,
     CancelForeground,
     FeedbackDown,
@@ -35,7 +34,6 @@ impl Action {
             Self::Volume(direction) => Command::AdjustVolume(*direction),
             Self::SelectSource(source) => Command::SelectSource(source.clone()),
             Self::Preset(slot) => Command::SelectPreset(*slot),
-            Self::BeginApiPairing => Command::BeginApiPairing,
             Self::BeginBluetoothPairing => Command::BeginBluetoothPairing,
             // Feedback remains reserved until Batahola defines a rating command. Treat it as
             // foreground cancellation so it can still dismiss a modal screen such as pairing.
@@ -501,7 +499,6 @@ fn parse_action(action: &str) -> Result<Action, String> {
         "previous" => Ok(Action::Previous),
         "volume_up" => Ok(Action::Volume(VolumeDirection::Up)),
         "volume_down" => Ok(Action::Volume(VolumeDirection::Down)),
-        "begin_api_pairing" => Ok(Action::BeginApiPairing),
         "begin_bluetooth_pairing" => Ok(Action::BeginBluetoothPairing),
         "cancel_foreground" => Ok(Action::CancelForeground),
         "feedback_down" => Ok(Action::FeedbackDown),
@@ -565,7 +562,7 @@ mod tests {
         let mut config = InputConfig::default();
         config
             .long_press_map
-            .insert("KEY_MODE".into(), "begin_api_pairing".into());
+            .insert("KEY_MODE".into(), "cancel_foreground".into());
         config
             .long_press_map
             .insert("KEY_AUX".into(), "begin_bluetooth_pairing".into());
@@ -598,7 +595,7 @@ mod tests {
         input.event(KeyCode::KEY_MODE, KeyTransition::Press, now);
         assert_eq!(
             input.fire_long_presses(now + Duration::from_millis(800)),
-            vec![Action::BeginApiPairing]
+            vec![Action::CancelForeground]
         );
         assert!(
             input

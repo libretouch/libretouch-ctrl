@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 use crate::{
-    AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, BluetoothPairingSession,
-    Command, CommandOrigin, ConfirmationOutcome, ConfirmationSession, DegradedReason, DeviceState,
-    Effect, Event, OperatingMode, OperationId, PlaybackStatus, Subsystem, VolumeDirection,
-    WakeCause,
+    AdapterStatus, AmplifierState, BataholaCommand, BluetoothPairingSession, Command,
+    CommandOrigin, ConfirmationOutcome, ConfirmationSession, DegradedReason, DeviceState, Effect,
+    Event, OperatingMode, OperationId, PlaybackStatus, Subsystem, VolumeDirection, WakeCause,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,35 +55,6 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 policy,
                 &mut effects,
             );
-        }
-        Event::ApiPairingOpened {
-            operation,
-            code,
-            certificate_fingerprint,
-        } => {
-            if state
-                .pairing
-                .as_ref()
-                .is_some_and(|session| session.operation == operation)
-            {
-                state.pairing = Some(ApiPairingSession {
-                    operation,
-                    code,
-                    certificate_fingerprint,
-                });
-            }
-        }
-        Event::ApiPairingClosed { operation } => {
-            if state
-                .pairing
-                .as_ref()
-                .is_some_and(|session| session.operation == operation)
-            {
-                state.pairing = None;
-                if is_idle(&state) {
-                    arm_idle(&mut state, policy, &mut effects);
-                }
-            }
         }
         Event::BluetoothPairingOpened { operation, passkey } => {
             state.bluetooth_pairing = Some(BluetoothPairingSession { operation, passkey });
@@ -353,10 +323,6 @@ fn handle_command(
         return;
     }
 
-    if dismiss_api_pairing_for_physical_command(state, &command, origin, policy, effects) {
-        return;
-    }
-
     if dismiss_bluetooth_pairing_for_physical_command(state, &command, origin, policy, effects) {
         return;
     }
@@ -427,31 +393,14 @@ fn handle_command(
             state.presets[usize::from(slot.get() - 1)] = None;
             effects.push(persist(state));
         }
-        Command::BeginApiPairing => {
-            if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
-                return;
-            }
-            let operation = state.allocate_operation();
-            state.pairing = Some(ApiPairingSession {
-                operation,
-                code: crate::PairingCode::new("000000".into()).expect("static code is valid"),
-                certificate_fingerprint: String::new(),
-            });
-            cancel_idle(state, effects);
-            effects.push(Effect::OpenApiPairing { operation });
-        }
         Command::BeginBluetoothPairing => {
             begin_bluetooth_pairing(state, origin, policy, effects);
-        }
-        Command::CancelForeground => {
-            if close_pairing(state, effects) && is_idle(state) {
-                arm_idle(state, policy, effects);
-            }
         }
         command @ (Command::RequestConfirmation { .. }
         | Command::CancelConfirmation { .. }
         | Command::SetDeviceName(_)) => handle_bus_command(state, command, origin, policy, effects),
-        Command::SelectSource(_) => {}
+        // Nothing modal to cancel; an empty source names nothing.
+        Command::CancelForeground | Command::SelectSource(_) => {}
     }
 }
 
@@ -560,26 +509,6 @@ fn resolve_confirmation(
     }
 }
 
-fn dismiss_api_pairing_for_physical_command(
-    state: &mut DeviceState,
-    command: &Command,
-    origin: &CommandOrigin,
-    policy: Policy,
-    effects: &mut Vec<Effect>,
-) -> bool {
-    if state.pairing.is_none() || !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
-        return false;
-    }
-    close_pairing(state, effects);
-    if matches!(command, Command::TogglePower) {
-        return false;
-    }
-    if is_idle(state) {
-        arm_idle(state, policy, effects);
-    }
-    true
-}
-
 fn dismiss_bluetooth_pairing_for_physical_command(
     state: &mut DeviceState,
     command: &Command,
@@ -632,16 +561,6 @@ fn close_bluetooth_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -
         return had_pairing;
     };
     effects.push(Effect::CloseBluetoothPairing { operation });
-    true
-}
-
-fn close_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {
-    let Some(pairing) = state.pairing.take() else {
-        return false;
-    };
-    effects.push(Effect::CloseApiPairing {
-        operation: pairing.operation,
-    });
     true
 }
 
@@ -729,7 +648,6 @@ fn is_idle(state: &DeviceState) -> bool {
             state.playback.status,
             PlaybackStatus::Stopped | PlaybackStatus::Paused
         )
-        && state.pairing.is_none()
         && state.confirmation.is_none()
         && state.bluetooth_pairing.is_none()
         && state.bluetooth_pairing_window.is_none()
@@ -775,7 +693,6 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.presets == right.presets
         && left.device_name == right.device_name
         && left.confirmation == right.confirmation
-        && left.pairing == right.pairing
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window
         && left.degraded == right.degraded

@@ -327,7 +327,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
             self.completed.fetch_add(1, Ordering::SeqCst);
             vec![Event::AdapterStatus {
-                subsystem: libretouch_ctrl_core::Subsystem::Api,
+                subsystem: libretouch_ctrl_core::Subsystem::Persistence,
                 status: libretouch_ctrl_core::AdapterStatus::Available,
             }]
         }

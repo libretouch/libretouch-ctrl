@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,8 +23,10 @@ pub struct Config {
     pub display: DisplayConfig,
     #[serde(default)]
     pub persistence: PersistenceConfig,
-    #[serde(default)]
-    pub api: ApiConfig,
+    /// The HTTPS API moved to libretouch-http. An `[api]` table in an older
+    /// configuration file is accepted and ignored.
+    #[serde(default, rename = "api")]
+    pub legacy_api: Option<toml::Value>,
     #[serde(default)]
     pub control: ControlConfig,
 }
@@ -274,30 +275,6 @@ impl Default for DisplayConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ApiConfig {
-    pub enabled: bool,
-    pub bind: SocketAddr,
-    pub subject_alt_names: Vec<String>,
-    pub pairing_window_seconds: u64,
-    pub command_timeout_milliseconds: u64,
-    pub max_connections: usize,
-}
-
-impl Default for ApiConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind: "[::]:8443".parse().expect("static socket address is valid"),
-            subject_alt_names: vec!["libretouch.local".into()],
-            pairing_window_seconds: 120,
-            command_timeout_milliseconds: 2_000,
-            max_connections: 16,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct PersistenceConfig {
     pub data_dir: PathBuf,
 }
@@ -425,34 +402,6 @@ impl Config {
                 "persistence.data_dir must be absolute and below filesystem root".into(),
             ));
         }
-        if self.api.enabled {
-            if self.api.subject_alt_names.is_empty()
-                || self
-                    .api
-                    .subject_alt_names
-                    .iter()
-                    .any(|name| !valid_dns_name(name))
-            {
-                return Err(ConfigError::Validate(
-                    "api.subject_alt_names must contain only stable ASCII DNS names".into(),
-                ));
-            }
-            if !(30..=600).contains(&self.api.pairing_window_seconds) {
-                return Err(ConfigError::Validate(
-                    "api.pairing_window_seconds must be in 30..=600".into(),
-                ));
-            }
-            if self.api.command_timeout_milliseconds == 0 {
-                return Err(ConfigError::Validate(
-                    "api.command_timeout_milliseconds must be greater than zero".into(),
-                ));
-            }
-            if !(1..=128).contains(&self.api.max_connections) {
-                return Err(ConfigError::Validate(
-                    "api.max_connections must be in 1..=128".into(),
-                ));
-            }
-        }
         Ok(())
     }
 
@@ -479,21 +428,6 @@ impl Config {
     }
 }
 
-fn valid_dns_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && name.is_ascii()
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-}
-
 fn parse(source: &str) -> Result<Config, String> {
     let deserializer = toml::Deserializer::parse(source).map_err(|error| error.to_string())?;
     serde_path_to_error::deserialize(deserializer).map_err(|error| error.to_string())
@@ -510,7 +444,13 @@ mod tests {
         assert!(!config.bluetooth.enabled);
         assert!(!config.amplifier.enabled);
         assert!(!config.display.enabled);
-        assert!(!config.api.enabled);
+        assert!(config.control.enabled);
+    }
+
+    #[test]
+    fn an_old_api_table_is_accepted_and_ignored() {
+        let config = parse("[api]\nenabled = true\nbind = \"[::]:8443\"\n").unwrap();
+        assert!(config.legacy_api.is_some());
     }
 
     #[test]

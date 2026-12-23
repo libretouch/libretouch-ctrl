@@ -36,10 +36,6 @@ pub enum DisplayView {
         status: PlaybackStatus,
     },
     Standby,
-    Pairing {
-        code: String,
-        fingerprint: String,
-    },
     BluetoothPairing {
         passkey: String,
     },
@@ -70,14 +66,6 @@ impl DisplayView {
         }
         if state.bluetooth_pairing_window.is_some() {
             return Self::BluetoothPairingReady;
-        }
-        if let Some(pairing) = &state.pairing
-            && !pairing.certificate_fingerprint.is_empty()
-        {
-            return Self::Pairing {
-                code: pairing.code.expose().into(),
-                fingerprint: pairing.certificate_fingerprint.clone(),
-            };
         }
         match state.operating_mode {
             OperatingMode::Starting => return Self::Starting,
@@ -213,16 +201,6 @@ fn view_lines(view: &DisplayView) -> Vec<String> {
         ],
         DisplayView::Starting => vec!["libretouch".into(), "Starting...".into()],
         DisplayView::Standby => Vec::new(),
-        DisplayView::Pairing { code, fingerprint } => std::iter::once("PAIR DEVICE".into())
-            .chain(std::iter::once(format!("CODE {code}")))
-            .chain(
-                fingerprint
-                    .as_bytes()
-                    .chunks(16)
-                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned()),
-            )
-            .take(6)
-            .collect(),
         DisplayView::BluetoothPairing { passkey } => vec![
             "BLUETOOTH PAIR".into(),
             String::new(),
@@ -564,20 +542,23 @@ mod tests {
             DisplayView::from_state(&state),
             DisplayView::Degraded { subsystem, .. } if subsystem == "Amplifier"
         ));
-        state.pairing = Some(libretouch_ctrl_core::ApiPairingSession {
-            operation: libretouch_ctrl_core::OperationId(9),
+        state.confirmation = Some(libretouch_ctrl_core::ConfirmationSession {
+            id: "e".into(),
+            name: "Kitchen laptop".into(),
             code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
-            certificate_fingerprint: "AABBCCDDEEFF00112233445566778899".into(),
         });
         assert_eq!(
             view_lines(&DisplayView::from_state(&state)),
             vec![
-                "PAIR DEVICE",
+                "CONNECT",
+                "Kitchen laptop",
                 "CODE 123456",
-                "AABBCCDDEEFF0011",
-                "2233445566778899"
+                "",
+                "AUX: allow",
+                "POWER: deny"
             ]
         );
+        state.confirmation = None;
         state.bluetooth_pairing = Some(libretouch_ctrl_core::BluetoothPairingSession {
             operation: libretouch_ctrl_core::OperationId(10),
             passkey: libretouch_ctrl_core::PairingCode::new("654321".into()).unwrap(),

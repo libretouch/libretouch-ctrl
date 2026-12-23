@@ -30,14 +30,6 @@ pub enum Event {
         origin: CommandOrigin,
     },
     PersistentLoaded(Box<PersistentState>),
-    ApiPairingOpened {
-        operation: OperationId,
-        code: PairingCode,
-        certificate_fingerprint: String,
-    },
-    ApiPairingClosed {
-        operation: OperationId,
-    },
     BluetoothPairingOpened {
         operation: OperationId,
         passkey: PairingCode,

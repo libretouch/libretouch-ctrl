@@ -49,9 +49,9 @@ service remain separate processes.
 | Wi-Fi authentication | `wpa_supplicant` | Starts bounded provisioning operations and observes results |
 | Address configuration | `systemd-networkd` | Observes connectivity; does not become a network manager |
 | Bluetooth audio and connected devices | Batahola Bluetooth plugin and BlueZ | Observes the source through Batahola |
-| Bluetooth pairing window, confirmation, and LED | `libretouch-ctrl` BlueZ agent | Opens on physical long press or an authenticated API request, shows the passkey, authorizes the peer, and drives indication |
+| Bluetooth pairing window, confirmation, and LED | `libretouch-ctrl` BlueZ agent | Opens on physical long press or on request over `org.libretouch.Control1`, shows the passkey, authorizes the peer, and drives indication |
 | Firmware partition writes and slot validation | Dedicated updater/installer | Checks policy, reports progress, and invokes the updater over local IPC |
-| Remote-control authentication and API | libretouch-ctrl | Terminates TLS and authorizes clients |
+| Remote-control authentication and API | libretouch-http | Serves `org.libretouch.Control1` and confirms enrollments at the device |
 
 Only libretouch-ctrl decides whether the appliance is active or in standby.
 Batahola's `Suspend`/`Resume` methods release and restore the audio path, but
@@ -321,8 +321,8 @@ detailed causes stay in the journal.
 
 ## Proposal: network interfaces as separate adapters
 
-*Status: agreed; not yet implemented. The HTTP part is specified in
-`docs/http-api.md`.*
+*Status: libretouch-http is implemented (`docs/http-api.md`); libretouch-mqtt
+is planned.*
 
 Today the HTTPS API lives inside libretouch-ctrl, and Batahola ships its own
 unauthenticated `control-http` plugin for development. Two more network

@@ -21,7 +21,6 @@ pub enum Command {
         preset: Preset,
     },
     ClearPreset(PresetSlot),
-    BeginApiPairing,
     BeginBluetoothPairing,
     CancelForeground,
     /// Ask the person at the device to confirm a request, such as a client

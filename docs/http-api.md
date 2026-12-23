@@ -1,6 +1,6 @@
 # libretouch-http: design
 
-*Status: agreed design, to be implemented. See "Proposal: network interfaces as
+*Status: implemented. See "Proposal: network interfaces as
 separate adapters" in `ARCHITECTURE.md` for why the network interfaces are
 separate processes.*
 
@@ -46,7 +46,7 @@ system bus. Properties emit `PropertiesChanged`.
 
 | Member | Kind | Meaning |
 |---|---|---|
-| `Mode` | property `s`, read | `"active"` or `"standby"` |
+| `Mode` | property `s`, read | `"starting"`, `"active"` or `"standby"`; a transition reports its target |
 | `SetMode(s mode)` | method | request active/standby; same policy as the power key |
 | `DeviceName` | property `s`, read/write | user-visible name, 1–64 bytes UTF-8; also the Bluetooth alias |
 | `Product`, `Variant`, `Version` | properties `s`, read | e.g. `"SoundTouch 20"`, `"spotty"`, firmware version |
@@ -100,7 +100,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 |---|---|
 | `GET /api/v1/device` *open* | `{ name, product, variant, version, has_display, api_version }`; enough for a client to recognise the device before enrolling |
 | `PATCH /api/v1/device` | `{ name }` |
-| `GET /api/v1/power` | `{ mode: "active" \| "standby" }` |
+| `GET /api/v1/power` | `{ mode: "starting" \| "active" \| "standby" }` |
 | `PUT /api/v1/power` | `{ mode }` |
 | `GET /api/v1/playback` | `{ status, source, track: { title, artist, album, artwork_url, duration_ms, live }, position_ms }` |
 | `POST /api/v1/playback/{play,pause,stop,next,previous}` | 204 |
@@ -184,9 +184,9 @@ does not poll.
 - The identity moves to libretouch-http: key and certificate under
   `/var/lib/libretouch-http/identity/`, taken over from libretouch-ctrl's on
   first start so the fingerprint enrolled apps pinned stays the same.
-- Subject alternative names: the device name as an mDNS name
-  (`<name>.local`, sanitised), `libretouch.local`, and the device's addresses
-  at generation time.
+- Subject alternative names: `libretouch.local` and any configured in
+  `[http] subject_alt_names`. The certificate is self-signed, so a browser
+  warns once whatever the names; apps pin the fingerprint instead.
 - `libretouch-http.socket` listens on `[::]:443` (`BindIPv6Only=both`) and
   hands the socket over (`sd_listen_fds`); the service has no capabilities.
 - Port 80 is not served.
@@ -233,7 +233,6 @@ does not poll.
 # Extra subject alternative names for the certificate.
 subject_alt_names = []
 max_connections = 32
-enrollment_window_seconds = 60
 
 [web]
 root = "/usr/share/libretouch-http/web"

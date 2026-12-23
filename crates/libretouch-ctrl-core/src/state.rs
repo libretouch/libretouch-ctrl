@@ -141,7 +141,6 @@ pub enum Subsystem {
     AmplifierFault,
     Display,
     Persistence,
-    Api,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -182,14 +181,6 @@ impl std::fmt::Debug for PairingCode {
 
 fn default_pairing_code() -> PairingCode {
     PairingCode("000000".into())
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ApiPairingSession {
-    pub operation: OperationId,
-    #[serde(skip_serializing, default = "default_pairing_code")]
-    pub code: PairingCode,
-    pub certificate_fingerprint: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -241,7 +232,6 @@ pub struct DeviceState {
     /// The user-visible name; `None` until one is set.
     pub device_name: Option<String>,
     pub confirmation: Option<ConfirmationSession>,
-    pub pairing: Option<ApiPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
     #[serde(skip_serializing, default)]
@@ -277,7 +267,6 @@ impl Default for DeviceState {
             presets: std::array::from_fn(|_| None),
             device_name: None,
             confirmation: None,
-            pairing: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,
             degraded: BTreeMap::new(),
