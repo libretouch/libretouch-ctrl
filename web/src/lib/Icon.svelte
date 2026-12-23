@@ -13,6 +13,7 @@
     edit: 'M5 19l1-4L16.5 4.5l3 3L9 18zM14 7l3 3',
     star: 'M12 4l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z',
     remove: 'M6 6l12 12M18 6L6 18',
+    power: 'M12 3.5v8M7.2 6.6a7.5 7.5 0 1 0 9.6 0',
   };
   export type IconName = keyof typeof filled | keyof typeof outlined;
   const paths: Record<string, string> = { ...filled, ...outlined };

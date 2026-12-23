@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { api } from './lib/api';
+  import Icon from './lib/Icon.svelte';
   import { live } from './lib/live.svelte';
   import { notice } from './lib/notice.svelte';
   import Connect from './screens/Connect.svelte';
@@ -38,6 +40,7 @@
   });
 
   const name = $derived(live.resources.device?.name || 'libretouch');
+  const mode = $derived(live.resources.power?.mode);
 </script>
 
 <svelte:head>
@@ -50,10 +53,19 @@
   <Connect onconnected={() => void live.start()} />
 {:else}
   <header class="row spread">
-    <h1 class="ellipsis">{name}</h1>
+    <h1 class="ellipsis grow">{name}</h1>
     {#if live.connection === 'offline'}
       <span class="muted">offline</span>
     {/if}
+    <button
+      class={['icon', 'power', { on: mode === 'active' }]}
+      aria-label={mode === 'standby' ? 'Switch on' : 'Standby'}
+      title={mode === 'standby' ? 'Switch on' : 'Standby'}
+      disabled={live.connection === 'offline' || !mode || mode === 'starting'}
+      onclick={() => notice.run(() => api.setPower(mode === 'standby' ? 'active' : 'standby'))}
+    >
+      <Icon name="power" />
+    </button>
   </header>
   <main>
     {#if hash === '#/sources'}
@@ -86,6 +98,15 @@
 
   header h1 {
     font-size: 1.4rem;
+  }
+
+  .power {
+    flex: none;
+    color: var(--muted);
+  }
+
+  .power.on {
+    color: var(--accent);
   }
 
   main {
