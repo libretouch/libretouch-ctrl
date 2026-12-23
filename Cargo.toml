@@ -14,6 +14,7 @@ async-trait = "0.1"
 axum = { version = "0.8.9", features = ["json"] }
 base64 = "0.22.1"
 batahola-core = { path = "../batahola/crates/batahola-core" }
+batahola-ipc = { path = "../batahola/crates/batahola-ipc" }
 clap = { version = "4.6", features = ["derive", "env"] }
 drm = "0.15.0"
 # Boot animation decoding. Pure Rust, no C decoder to cross-compile.
@@ -25,6 +26,7 @@ gpiod = { version = "0.3.0", default-features = false, features = ["v2"] }
 libretouch-ctrl-core = { path = "crates/libretouch-ctrl-core" }
 libretouch-control-ipc = { path = "crates/libretouch-control-ipc" }
 http-body-util = "0.1.4"
+listenfd = "1.0"
 hyper = { version = "1.11.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["service", "tokio"] }
 rand = "0.10.2"

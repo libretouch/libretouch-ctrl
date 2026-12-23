@@ -1,0 +1,540 @@
+openapi: 3.1.0
+info:
+  title: libretouch device API
+  version: "1"
+  description: |
+    The REST API of a libretouch speaker, served by libretouch-http over
+    HTTPS with the device's self-signed certificate. The browser app uses
+    nothing else; see docs/http-api.md for the design.
+
+    Clients enroll with POST /enrollments and a confirmation by the person
+    at the device. Apps then send `Authorization: Bearer <token>`; browsers
+    get the `lt_session` cookie and must send `X-Requested-With: libretouch`
+    on every request that changes state.
+
+    Errors are RFC 9457 problem details with a stable `type` code.
+servers:
+  - url: https://{device}/api/v1
+    variables:
+      device:
+        default: libretouch.local
+security:
+  - bearer: []
+  - session: []
+
+paths:
+  /device:
+    get:
+      summary: The device; open, so a client can recognise it before enrolling
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Rename the device
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /power:
+    get:
+      summary: Operating mode
+      responses:
+        "200": { $ref: "#/components/responses/Power" }
+        default: { $ref: "#/components/responses/Problem" }
+    put:
+      summary: Switch to active or standby
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [active, standby] }
+      responses:
+        "200": { $ref: "#/components/responses/Power" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /playback:
+    get:
+      summary: What is playing
+      responses:
+        "200":
+          description: Playback state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playback" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /playback/{action}:
+    post:
+      summary: Transport (play, pause, stop, next, previous) or seek
+      parameters:
+        - name: action
+          in: path
+          required: true
+          schema: { type: string, enum: [play, pause, stop, next, previous, seek] }
+      requestBody:
+        description: Only for `seek`.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [position_ms]
+              properties:
+                position_ms: { type: integer, minimum: 0 }
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /volume:
+    get:
+      summary: Volume and mute
+      responses:
+        "200": { $ref: "#/components/responses/Volume" }
+        default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Change volume, mute, or both
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                level: { type: integer, minimum: 0, maximum: 100 }
+                muted: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/Volume" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sound:
+    get:
+      summary: Sound settings
+      responses:
+        "200": { $ref: "#/components/responses/Sound" }
+        default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Change sound settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                bass: { type: integer, minimum: -9, maximum: 0 }
+      responses:
+        "200": { $ref: "#/components/responses/Sound" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources:
+    get:
+      summary: Every source
+      responses:
+        "200":
+          description: Sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Source" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources/{id}/activate:
+    post:
+      summary: Make a source active
+      parameters: [{ $ref: "#/components/parameters/SourceId" }]
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources/{id}/items:
+    get:
+      summary: Browse a source
+      parameters:
+        - { $ref: "#/components/parameters/SourceId" }
+        - name: path
+          in: query
+          description: A container's `container_path`; empty for the top level.
+          schema: { type: string, default: "" }
+      responses:
+        "200": { $ref: "#/components/responses/Items" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources/{id}/items/play:
+    post:
+      summary: Play an item of a source
+      parameters: [{ $ref: "#/components/parameters/SourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [item_id]
+              properties:
+                item_id: { type: string, minLength: 1 }
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /sources/{id}/search:
+    get:
+      summary: Search a source
+      parameters:
+        - { $ref: "#/components/parameters/SourceId" }
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200": { $ref: "#/components/responses/Items" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /presets:
+    get:
+      summary: The six presets
+      responses:
+        "200":
+          description: Presets, slot 1 to 6
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Preset" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /presets/{slot}:
+    put:
+      summary: Assign a preset
+      parameters: [{ $ref: "#/components/parameters/Slot" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source_id, item_id]
+              properties:
+                source_id: { type: string }
+                item_id: { type: string }
+                title: { type: string, maxLength: 128 }
+                subtitle: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: The preset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preset" }
+        default: { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Clear a preset
+      parameters: [{ $ref: "#/components/parameters/Slot" }]
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /presets/{slot}/activate:
+    post:
+      summary: Play a preset
+      parameters: [{ $ref: "#/components/parameters/Slot" }]
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /bluetooth:
+    get:
+      summary: Bluetooth state
+      responses:
+        "200":
+          description: Bluetooth
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Bluetooth" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /bluetooth/pairing:
+    post:
+      summary: Open the 60-second Bluetooth pairing window
+      responses:
+        "202": { description: Opened }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /clients:
+    get:
+      summary: Enrolled clients
+      responses:
+        "200":
+          description: Clients
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Client" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /clients/{id}:
+    delete:
+      summary: Revoke a client; revoking the current one logs out
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Revoked }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /enrollments:
+    post:
+      summary: Ask to enroll; the person at the device confirms within 60 s
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, kind]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+                kind: { type: string, enum: [app, browser] }
+      responses:
+        "202":
+          description: Waiting for the device. Show `code` so the user can compare it with the display.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, code, expires_in_s]
+                properties:
+                  id: { type: string }
+                  code: { type: string, pattern: "^[0-9]{6}$" }
+                  expires_in_s: { type: integer }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /enrollments/{id}:
+    get:
+      summary: Poll an enrollment
+      description: |
+        The first poll that sees `confirmed` gets the credential, exactly
+        once: an app gets `token` and the certificate fingerprint to pin; a
+        browser gets the `lt_session` cookie instead.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/EnrollmentId" }]
+      responses:
+        "200":
+          description: State
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string, enum: [pending, confirmed, rejected, expired] }
+                  client_id: { type: string }
+                  token: { type: string }
+                  certificate_fingerprint: { type: string }
+        default: { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Cancel an enrollment
+      security: []
+      parameters: [{ $ref: "#/components/parameters/EnrollmentId" }]
+      responses:
+        "204": { description: Cancelled }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /events:
+    get:
+      summary: Server-Sent Events, one per changed resource
+      description: |
+        Each event is named after a resource (device, power, playback,
+        volume, sound, sources, presets, bluetooth) and carries its full
+        representation as JSON. Every resource is sent once when the stream
+        opens. At most eight streams; a ninth ends the oldest.
+      responses:
+        "200":
+          description: The event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Problem" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+    session:
+      type: apiKey
+      in: cookie
+      name: lt_session
+
+  parameters:
+    SourceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Slot:
+      name: slot
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1, maximum: 6 }
+    EnrollmentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    Problem:
+      description: An error
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Device:
+      description: The device
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Device" }
+    Power:
+      description: Operating mode
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Power" }
+    Volume:
+      description: Volume
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Volume" }
+    Sound:
+      description: Sound settings
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Sound" }
+    Items:
+      description: Items
+      content:
+        application/json:
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/Item" }
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, description: "Stable code, e.g. authentication_required, invalid_value, not_found, busy, unavailable" }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+    Device:
+      type: object
+      required: [name, product, variant, version, has_display, api_version]
+      properties:
+        name: { type: string }
+        product: { type: string }
+        variant: { type: string }
+        version: { type: string }
+        has_display: { type: boolean }
+        api_version: { type: integer }
+    Power:
+      type: object
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [starting, active, standby] }
+    Track:
+      type: object
+      properties:
+        title: { type: [string, "null"] }
+        artist: { type: [string, "null"] }
+        album: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"] }
+        duration_ms: { type: [integer, "null"] }
+        live: { type: boolean }
+    Playback:
+      type: object
+      required: [status, track]
+      properties:
+        status: { type: string, enum: [stopped, playing, paused, buffering] }
+        source: { type: [string, "null"] }
+        track: { $ref: "#/components/schemas/Track" }
+        position_ms: { type: [integer, "null"] }
+    Volume:
+      type: object
+      required: [level, muted]
+      properties:
+        level: { type: integer, minimum: 0, maximum: 100 }
+        muted: { type: boolean }
+    Sound:
+      type: object
+      required: [bass]
+      properties:
+        bass: { type: integer, minimum: -9, maximum: 0, description: "Bass cut in steps of about 1.1 dB; 0 is flat" }
+    Source:
+      type: object
+      required: [id, name, active, browsable, searchable]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        active: { type: boolean }
+        browsable: { type: boolean }
+        searchable: { type: boolean }
+    Item:
+      type: object
+      required: [title]
+      properties:
+        id: { type: [string, "null"], description: "What /items/play takes; null for a container that cannot be played whole" }
+        title: { type: string }
+        subtitle: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"] }
+        container_path: { type: [string, "null"], description: "The path to browse into, for a container" }
+    Preset:
+      type: object
+      required: [slot, availability]
+      properties:
+        slot: { type: integer, minimum: 1, maximum: 6 }
+        source_id: { type: [string, "null"] }
+        item_id: { type: [string, "null"] }
+        title: { type: [string, "null"] }
+        subtitle: { type: [string, "null"] }
+        availability: { type: string, enum: [available, unavailable, empty] }
+    Bluetooth:
+      type: object
+      required: [pairing]
+      properties:
+        pairing: { type: boolean }
+    Client:
+      type: object
+      required: [id, name, kind, created, current]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [app, browser] }
+        created: { type: integer, description: Unix seconds }
+        last_used: { type: [integer, "null"] }
+        current: { type: boolean, description: The client making this request }
