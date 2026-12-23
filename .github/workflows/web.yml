@@ -1,0 +1,91 @@
+# Check and build the browser app in web/, and publish the built files.
+#
+# The image does not run npm: its recipe fetches the tarball published here
+# by checksum. A push to main publishes it under the rolling "web-latest"
+# release; a tag "web-v<version>" publishes a fixed one, which is what a
+# release image should pin.
+
+name: web
+
+on:
+  push:
+    branches: [main]
+    tags: ["web-v*"]
+  pull_request:
+    paths: ["web/**", ".github/workflows/web.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  build:
+    name: check, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - name: Pack
+        id: pack
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/web-v* ]]; then
+            version="${GITHUB_REF#refs/tags/web-v}"
+          else
+            version="0.0.0+g${GITHUB_SHA::12}"
+          fi
+          name="libretouch-web-${version}.tar.gz"
+          # Reproducible: fixed owner, order and times.
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime='@0' -C dist -czf "../$name" .
+          sha256sum "../$name" | tee "../$name.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: libretouch-web
+          path: |
+            ${{ steps.pack.outputs.name }}
+            ${{ steps.pack.outputs.name }}.sha256
+
+  publish:
+    name: publish
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: libretouch-web
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/web-v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            gh release create "$tag" --title "Browser app ${tag#web-v}" \
+              --notes "Built from ${GITHUB_SHA}." libretouch-web-*
+          else
+            tag=web-latest
+            gh release view "$tag" >/dev/null 2>&1 || \
+              gh release create "$tag" --prerelease --title "Browser app (main)" \
+                --notes "Rolling build of main."
+            gh release upload "$tag" --clobber libretouch-web-*
+          fi

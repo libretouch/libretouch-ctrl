@@ -1,0 +1,114 @@
+// The API's representations; see docs/openapi.yaml.
+
+export interface Device {
+  name: string;
+  product: string;
+  variant: string;
+  version: string;
+  has_display: boolean;
+  api_version: number;
+}
+
+export type Mode = 'starting' | 'active' | 'standby';
+
+export interface Power {
+  mode: Mode;
+}
+
+export type PlaybackStatus = 'stopped' | 'playing' | 'paused' | 'buffering';
+
+export interface Track {
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  artwork_url: string | null;
+  duration_ms: number | null;
+  live: boolean;
+}
+
+export interface Playback {
+  status: PlaybackStatus;
+  source: string | null;
+  track: Track;
+  position_ms: number | null;
+}
+
+export interface Volume {
+  level: number;
+  muted: boolean;
+}
+
+export interface Sound {
+  bass: number;
+}
+
+export interface Source {
+  id: string;
+  name: string;
+  active: boolean;
+  browsable: boolean;
+  searchable: boolean;
+}
+
+export interface Item {
+  id: string | null;
+  title: string;
+  subtitle: string | null;
+  artwork_url: string | null;
+  container_path: string | null;
+}
+
+export type Availability = 'available' | 'unavailable' | 'empty';
+
+export interface Preset {
+  slot: number;
+  source_id: string | null;
+  item_id: string | null;
+  title: string | null;
+  subtitle: string | null;
+  availability: Availability;
+}
+
+export interface Bluetooth {
+  pairing: boolean;
+}
+
+export interface Client {
+  id: string;
+  name: string;
+  kind: 'app' | 'browser';
+  created: number;
+  last_used: number | null;
+  current: boolean;
+}
+
+export interface EnrollmentCreated {
+  id: string;
+  code: string;
+  expires_in_s: number;
+}
+
+export type EnrollmentState = 'pending' | 'confirmed' | 'rejected' | 'expired';
+
+/** Every resource the event stream carries, by event name. */
+export interface Resources {
+  device: Device;
+  power: Power;
+  playback: Playback;
+  volume: Volume;
+  sound: Sound;
+  sources: Source[];
+  presets: Preset[];
+  bluetooth: Bluetooth;
+}
+
+export const RESOURCE_NAMES = [
+  'device',
+  'power',
+  'playback',
+  'volume',
+  'sound',
+  'sources',
+  'presets',
+  'bluetooth',
+] as const satisfies readonly (keyof Resources)[];
