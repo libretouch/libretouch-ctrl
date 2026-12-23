@@ -135,6 +135,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/presets/{slot}/activate", post(activate_preset))
         .route("/api/v1/bluetooth", get(get_bluetooth))
         .route("/api/v1/bluetooth/pairing", post(open_pairing))
+        .route("/api/v1/wifi", get(get_wifi).patch(patch_wifi))
+        .route("/api/v1/wifi/networks", get(get_wifi_networks))
+        .route(
+            "/api/v1/wifi/networks/{ssid}",
+            axum::routing::delete(forget_wifi),
+        )
+        .route("/api/v1/wifi/connect", post(join_wifi))
         .route("/api/v1/clients", get(get_clients))
         .route("/api/v1/clients/{id}", axum::routing::delete(delete_client))
         .route("/api/v1/events", get(events))
@@ -563,6 +570,61 @@ async fn open_pairing(State(state): State<AppState>) -> Result<StatusCode, Probl
     Ok(StatusCode::ACCEPTED)
 }
 
+// --- wifi ---------------------------------------------------------------
+
+async fn get_wifi(State(state): State<AppState>) -> Result<Response, Problem> {
+    Ok(Json(state.device.wifi().await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WifiPatch {
+    country: Option<String>,
+}
+
+async fn patch_wifi(
+    State(state): State<AppState>,
+    Body(patch): Body<WifiPatch>,
+) -> Result<Response, Problem> {
+    if let Some(country) = patch.country {
+        state.device.set_wifi_country(&country).await?;
+    }
+    get_wifi(State(state)).await
+}
+
+async fn get_wifi_networks(State(state): State<AppState>) -> Result<Response, Problem> {
+    Ok(Json(state.device.wifi_networks().await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WifiJoin {
+    ssid: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    hidden: bool,
+}
+
+async fn join_wifi(
+    State(state): State<AppState>,
+    Body(join): Body<WifiJoin>,
+) -> Result<StatusCode, Problem> {
+    state
+        .device
+        .join_wifi(&join.ssid, &join.password, join.hidden)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn forget_wifi(
+    State(state): State<AppState>,
+    Path(ssid): Path<String>,
+) -> Result<StatusCode, Problem> {
+    state.device.forget_wifi(&ssid).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- clients ------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -794,6 +856,11 @@ pub const ROUTES: &[&str] = &[
     "POST /api/v1/presets/{slot}/activate",
     "GET /api/v1/bluetooth",
     "POST /api/v1/bluetooth/pairing",
+    "GET /api/v1/wifi",
+    "PATCH /api/v1/wifi",
+    "GET /api/v1/wifi/networks",
+    "DELETE /api/v1/wifi/networks/{ssid}",
+    "POST /api/v1/wifi/connect",
     "GET /api/v1/clients",
     "DELETE /api/v1/clients/{id}",
     "POST /api/v1/enrollments",

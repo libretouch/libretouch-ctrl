@@ -29,6 +29,7 @@ http-body-util = "0.1.4"
 listenfd = "1.0"
 hyper = { version = "1.11.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["service", "tokio"] }
+qrcodegen = "1.8"
 rand = "0.10.2"
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.43", default-features = false, features = ["logging", "aws_lc_rs", "std", "tls12"] }

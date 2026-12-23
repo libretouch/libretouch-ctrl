@@ -3,11 +3,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use embedded_graphics::Drawable;
 use embedded_graphics::geometry::{OriginDimensions, Point, Size};
-use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_6X10};
+use embedded_graphics::mono_font::{
+    MonoTextStyle,
+    ascii::{FONT_5X8, FONT_6X10},
+};
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::{DrawTarget, Pixel};
 use embedded_graphics::text::{Baseline, Text};
-use libretouch_ctrl_core::{DeviceState, EffectError, Event, OperatingMode, PlaybackStatus};
+use libretouch_ctrl_core::{
+    DeviceState, EffectError, Event, OperatingMode, PlaybackStatus, WifiSetupView,
+};
+use qrcodegen::{QrCode, QrCodeEcc};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -40,6 +46,7 @@ pub enum DisplayView {
         passkey: String,
     },
     BluetoothPairingReady,
+    WifiSetup(WifiSetupView),
     Confirm {
         name: String,
         code: String,
@@ -58,6 +65,9 @@ impl DisplayView {
                 name: confirmation.name.clone(),
                 code: confirmation.code.expose().into(),
             };
+        }
+        if let Some(setup) = &state.wifi_setup {
+            return Self::WifiSetup(setup.view.clone());
         }
         if let Some(pairing) = &state.bluetooth_pairing {
             return Self::BluetoothPairing {
@@ -180,12 +190,78 @@ impl Renderer for BasicRenderer {
     fn render(&mut self, view: &DisplayView, target: &mut PixelSurface) {
         target.pixels.fill(0);
         let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+        if let DisplayView::WifiSetup(view) = view
+            && let Some((code, caption)) = wifi_code(view)
+            && draw_code(target, code).is_ok()
+        {
+            let style = MonoTextStyle::new(&FONT_5X8, BinaryColor::On);
+            for (row, line) in caption.iter().enumerate() {
+                let point = Point::new(
+                    CAPTION_LEFT,
+                    4 + i32::try_from(row).unwrap_or_default() * 10,
+                );
+                let _ = Text::with_baseline(line, point, style, Baseline::Top).draw(target);
+            }
+            return;
+        }
         let lines = view_lines(view);
         for (row, line) in lines.iter().enumerate() {
             let point = Point::new(3, 3 + i32::try_from(row).unwrap_or_default() * 14);
             let _ = Text::with_baseline(line, point, style, Baseline::Top).draw(target);
         }
     }
+}
+
+/// The square at the left of the display that a code fills, and where the
+/// caption next to it starts: six columns of the small font.
+const CODE_SIZE: i32 = 96;
+const CAPTION_LEFT: i32 = 98;
+
+/// What to scan at this step, with a caption of up to nine lines.
+fn wifi_code(view: &WifiSetupView) -> Option<(&str, [&'static str; 9])> {
+    match view {
+        WifiSetupView::EasyConnect { uri } => Some((
+            uri,
+            [
+                "WI-FI", "", "Scan", "to add", "device", "", "AUX:", "other", "way",
+            ],
+        )),
+        WifiSetupView::JoinNetwork { code } => Some((
+            code,
+            [
+                "WI-FI", "", "1.Scan", "to", "join", "", "AUX:", "other", "way",
+            ],
+        )),
+        WifiSetupView::OpenApp { url } => Some((
+            url,
+            ["WI-FI", "", "2.Scan", "to", "open", "app", "", "", ""],
+        )),
+        _ => None,
+    }
+}
+
+/// Draw a QR code as large as fits, dark on a lit square: many scanners do
+/// not read inverted ones.
+fn draw_code(target: &mut PixelSurface, text: &str) -> Result<(), qrcodegen::DataTooLong> {
+    let code = QrCode::encode_text(text, QrCodeEcc::Low)?;
+    let size = code.size();
+    // Two modules of margin at least; the standard's four would halve the
+    // module size of the longer codes.
+    let scale = CODE_SIZE / (size + 4);
+    if scale == 0 {
+        return Err(qrcodegen::DataTooLong::SegmentTooLong);
+    }
+    let margin = (CODE_SIZE - size * scale) / 2;
+    let pixels = (0..CODE_SIZE * CODE_SIZE).map(|index| {
+        let (x, y) = (index % CODE_SIZE, index / CODE_SIZE);
+        let dark = code.get_module(
+            (x - margin).div_euclid(scale),
+            (y - margin).div_euclid(scale),
+        );
+        Pixel(Point::new(x, y), BinaryColor::from(!dark))
+    });
+    let _ = target.draw_iter(pixels);
+    Ok(())
 }
 
 fn view_lines(view: &DisplayView) -> Vec<String> {
@@ -216,6 +292,20 @@ fn view_lines(view: &DisplayView) -> Vec<String> {
             "AUX: allow".into(),
             "POWER: deny".into(),
         ],
+        DisplayView::WifiSetup(view) => {
+            let (text, detail) = match view {
+                WifiSetupView::Connecting => ("Connecting...", ""),
+                WifiSetupView::Connected { ssid } => ("Connected to", ssid.as_str()),
+                WifiSetupView::Failed { reason } => ("Failed", reason.as_str()),
+                _ => ("Starting...", ""),
+            };
+            vec![
+                "WI-FI SETUP".into(),
+                String::new(),
+                text.into(),
+                ellipsize(detail, MAX_TEXT_COLUMNS),
+            ]
+        }
         DisplayView::BluetoothPairingReady => vec![
             "BLUETOOTH PAIR".into(),
             String::new(),
@@ -511,6 +601,49 @@ mod tests {
                 2_598_126_538_634_084_613,
             ]
         );
+    }
+
+    #[test]
+    fn wifi_codes_can_be_scanned_off_the_display() {
+        let uri = "DPP:C:81/6;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAC\
+                   uXsrbJKkbVFzN2vzMCqGMZN6cYJ6dJ3nUqYV9k3l0rY=;;";
+        for (view, text) in [
+            (WifiSetupView::EasyConnect { uri: uri.into() }, uri),
+            (
+                WifiSetupView::JoinNetwork {
+                    code: "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;".into(),
+                },
+                "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;",
+            ),
+            (
+                WifiSetupView::OpenApp {
+                    url: "https://192.168.234.1".into(),
+                },
+                "https://192.168.234.1",
+            ),
+        ] {
+            let frame = render(&DisplayView::WifiSetup(view));
+            // A camera's view: enlarged, with the dark surroundings.
+            let (zoom, border) = (4, 40);
+            let width = DISPLAY_WIDTH as usize;
+            let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+                width * zoom + 2 * border,
+                DISPLAY_HEIGHT as usize * zoom + 2 * border,
+                |x, y| {
+                    let (Some(x), Some(y)) = (x.checked_sub(border), y.checked_sub(border)) else {
+                        return 0;
+                    };
+                    let (x, y) = (x / zoom, y / zoom);
+                    if x >= width || y >= DISPLAY_HEIGHT as usize {
+                        return 0;
+                    }
+                    frame.pixels[(y * width + x) * BYTES_PER_PIXEL]
+                },
+            );
+            let grids = image.detect_grids();
+            assert_eq!(grids.len(), 1, "{text}");
+            assert_eq!(grids[0].decode().unwrap().1, text);
+        }
     }
 
     #[test]

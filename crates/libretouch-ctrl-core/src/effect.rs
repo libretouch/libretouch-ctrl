@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConfirmationOutcome, OperationId, Preset};
+use crate::{ConfirmationOutcome, OperationId, Preset, WifiSetupMethod};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BataholaCommand {
@@ -47,6 +47,14 @@ pub enum Effect {
         duration: Duration,
     },
     CloseBluetoothPairing {
+        operation: OperationId,
+    },
+    /// Start setting up Wi-Fi by `method`, ending any other setup.
+    StartWifiSetup {
+        operation: OperationId,
+        method: WifiSetupMethod,
+    },
+    StopWifiSetup {
         operation: OperationId,
     },
     /// Report a confirmation's outcome after `deadline` unless it resolved

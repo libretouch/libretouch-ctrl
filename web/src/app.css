@@ -83,7 +83,9 @@ button.icon {
 
 input[type='text'],
 input[type='url'],
-input[type='search'] {
+input[type='password'],
+input[type='search'],
+select {
   font: inherit;
   width: 100%;
   padding: 0.6rem 0.8rem;
@@ -155,4 +157,9 @@ input[type='range'] {
 
 .error {
   color: var(--danger);
+}
+
+select {
+  width: auto;
+  max-width: 60%;
 }

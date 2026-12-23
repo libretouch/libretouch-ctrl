@@ -36,6 +36,43 @@ pub mod outcome {
     pub const EXPIRED: &str = "expired";
 }
 
+/// `Wifi` and `ScanWifi` values.
+pub mod wifi {
+    /// `WifiStatus::state`; empty without working Wi-Fi.
+    pub const DISCONNECTED: &str = "disconnected";
+    pub const CONNECTING: &str = "connecting";
+    pub const CONNECTED: &str = "connected";
+    /// `WifiNetwork::security`.
+    pub const OPEN: &str = "open";
+    pub const PASSWORD: &str = "password";
+    /// Such as company logins.
+    pub const UNSUPPORTED: &str = "unsupported";
+}
+
+/// The Wi-Fi connection, as the `Wifi` property carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct WifiStatus {
+    /// One of [`wifi`]'s states; empty when there is no working Wi-Fi.
+    pub state: String,
+    /// The network connected or connecting to, else empty.
+    pub ssid: String,
+    /// The IPv4 address, once there is one.
+    pub address: String,
+    /// Two letters; empty until set. Decides which channels may be used.
+    pub country: String,
+}
+
+/// A network in range, or a saved one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// In dBm, so negative; 0 when out of range.
+    pub signal: i32,
+    /// One of [`wifi`]'s security values.
+    pub security: String,
+    pub saved: bool,
+}
+
 /// One preset slot as the `Presets` property carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PresetEntry {
@@ -103,6 +140,19 @@ pub trait Control {
     fn bluetooth_pairing(&self) -> zbus::Result<bool>;
     /// Open the 60-second Bluetooth pairing window.
     fn open_bluetooth_pairing(&self) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn wifi(&self) -> zbus::Result<WifiStatus>;
+    /// Look for networks; takes a few seconds. Strongest first, then saved
+    /// ones out of range.
+    fn scan_wifi(&self) -> zbus::Result<Vec<WifiNetwork>>;
+    /// Join a network and remember it; an empty password means an open one.
+    /// Returns once connected, within about 30 seconds. A network that
+    /// cannot be joined is not kept, and the previous one is taken up again.
+    fn join_wifi(&self, ssid: &str, password: &str, hidden: bool) -> zbus::Result<()>;
+    fn forget_wifi(&self, ssid: &str) -> zbus::Result<()>;
+    /// Two capital letters.
+    fn set_wifi_country(&self, country: &str) -> zbus::Result<()>;
 
     /// Ask the person at the device to confirm: the display shows `name`
     /// and the six-digit `code`, the Aux key confirms, the power key

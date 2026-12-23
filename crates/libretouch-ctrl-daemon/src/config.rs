@@ -16,6 +16,8 @@ pub struct Config {
     #[serde(default)]
     pub bluetooth: BluetoothConfig,
     #[serde(default)]
+    pub wifi: WifiConfig,
+    #[serde(default)]
     pub input: InputConfig,
     #[serde(default)]
     pub amplifier: AmplifierConfig,
@@ -375,6 +377,11 @@ impl Config {
                 "bluetooth.passkey_display_seconds must be in 15..=300".into(),
             ));
         }
+        if !(60..=3600).contains(&self.wifi.setup_seconds) {
+            return Err(ConfigError::Validate(
+                "wifi.setup_seconds must be in 60..=3600".into(),
+            ));
+        }
         if self.amplifier.enabled && self.amplifier.standby_line.trim().is_empty() {
             return Err(ConfigError::Validate(
                 "amplifier.standby_line must be a non-empty line name".into(),
@@ -424,6 +431,36 @@ impl Config {
             command_timeout: Duration::from_millis(self.batahola.command_timeout_milliseconds),
             reconnect_initial: Duration::from_millis(self.batahola.reconnect_initial_milliseconds),
             reconnect_max: Duration::from_secs(self.batahola.reconnect_max_seconds),
+        }
+    }
+}
+
+/// Reaching wpa_supplicant.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WifiConfig {
+    pub enabled: bool,
+    pub interface: String,
+    /// Where wpa_supplicant has its control sockets: one per interface, and
+    /// `global`.
+    pub control_dir: PathBuf,
+    /// The group that may use them.
+    pub control_group: String,
+    /// Where our ends of the sockets go.
+    pub socket_dir: PathBuf,
+    /// How long the codes for setting up Wi-Fi are offered.
+    pub setup_seconds: u64,
+}
+
+impl Default for WifiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interface: "wlan0".into(),
+            control_dir: "/run/wpa_supplicant".into(),
+            control_group: "libretouch-wifi".into(),
+            socket_dir: "/run/libretouch-ctrl".into(),
+            setup_seconds: 600,
         }
     }
 }

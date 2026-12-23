@@ -13,6 +13,8 @@ import type {
   Preset,
   Sound,
   Volume,
+  Wifi,
+  WifiNetwork,
 } from './types';
 
 export const BASE = '/api/v1';
@@ -122,6 +124,12 @@ export class Api {
   activatePreset = (slot: number) =>
     this.request<void>('POST', `/presets/${slot}/activate`);
   openBluetoothPairing = () => this.request<void>('POST', '/bluetooth/pairing');
+  wifiNetworks = () => this.request<WifiNetwork[]>('GET', '/wifi/networks');
+  joinWifi = (ssid: string, password: string, hidden: boolean) =>
+    this.request<void>('POST', '/wifi/connect', { ssid, password, hidden });
+  forgetWifi = (ssid: string) =>
+    this.request<void>('DELETE', `/wifi/networks/${encodeURIComponent(ssid)}`);
+  setWifiCountry = (country: string) => this.request<Wifi>('PATCH', '/wifi', { country });
   clients = () => this.request<Client[]>('GET', '/clients');
   revoke = (id: string) => this.request<void>('DELETE', `/clients/${encodeURIComponent(id)}`);
   enroll = (name: string) =>

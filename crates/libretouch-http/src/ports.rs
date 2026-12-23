@@ -166,6 +166,35 @@ pub struct BluetoothView {
     pub pairing: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WifiState {
+    /// No Wi-Fi hardware, or it is not ready yet.
+    Unavailable,
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WifiView {
+    pub state: WifiState,
+    pub ssid: Option<String>,
+    pub address: Option<String>,
+    /// Two letters.
+    pub country: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WifiNetworkView {
+    pub ssid: String,
+    /// In dBm; absent for a saved network that is out of range.
+    pub signal: Option<i32>,
+    /// `open`, `password` or `unsupported`.
+    pub security: String,
+    pub saved: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Play,
@@ -229,6 +258,12 @@ pub trait Device: Send + Sync + 'static {
     async fn activate_preset(&self, slot: u8) -> PortResult<()>;
     async fn bluetooth(&self) -> PortResult<BluetoothView>;
     async fn open_bluetooth_pairing(&self) -> PortResult<()>;
+    async fn wifi(&self) -> PortResult<WifiView>;
+    async fn wifi_networks(&self) -> PortResult<Vec<WifiNetworkView>>;
+    /// Returns once connected, or with the reason it did not work.
+    async fn join_wifi(&self, ssid: &str, password: &str, hidden: bool) -> PortResult<()>;
+    async fn forget_wifi(&self, ssid: &str) -> PortResult<()>;
+    async fn set_wifi_country(&self, country: &str) -> PortResult<()>;
     async fn request_confirmation(&self, id: &str, name: &str, code: &str) -> PortResult<()>;
     async fn cancel_confirmation(&self, id: &str) -> PortResult<()>;
     /// Answers to confirmations, by id.
@@ -279,6 +314,7 @@ pub mod fake {
         pub mode: Mutex<Mode>,
         pub presets: Mutex<Vec<PresetView>>,
         pub pairing: Mutex<bool>,
+        pub wifi: Mutex<WifiView>,
         /// Confirmations requested, `(id, name, code)`.
         pub requested: Mutex<Vec<(String, String, String)>>,
         pub cancelled: Mutex<Vec<String>>,
@@ -306,6 +342,12 @@ pub mod fake {
                         .collect(),
                 ),
                 pairing: Mutex::new(false),
+                wifi: Mutex::new(WifiView {
+                    state: WifiState::Disconnected,
+                    ssid: None,
+                    address: None,
+                    country: None,
+                }),
                 requested: Mutex::new(Vec::new()),
                 cancelled: Mutex::new(Vec::new()),
                 pending: Mutex::new(None),
@@ -408,6 +450,45 @@ pub mod fake {
                 pairing: *self.pairing.lock().unwrap(),
             })
         }
+        async fn wifi(&self) -> PortResult<WifiView> {
+            Ok(self.wifi.lock().unwrap().clone())
+        }
+
+        async fn wifi_networks(&self) -> PortResult<Vec<WifiNetworkView>> {
+            Ok(vec![WifiNetworkView {
+                ssid: "Home".into(),
+                signal: Some(-40),
+                security: "password".into(),
+                saved: false,
+            }])
+        }
+
+        async fn join_wifi(&self, ssid: &str, password: &str, _hidden: bool) -> PortResult<()> {
+            if password != "correct horse" {
+                return Err(PortError::Invalid("the password is wrong".into()));
+            }
+            let mut wifi = self.wifi.lock().unwrap();
+            wifi.state = WifiState::Connected;
+            wifi.ssid = Some(ssid.into());
+            let _ = self.changed.send("wifi");
+            Ok(())
+        }
+
+        async fn forget_wifi(&self, ssid: &str) -> PortResult<()> {
+            let mut wifi = self.wifi.lock().unwrap();
+            if wifi.ssid.as_deref() != Some(ssid) {
+                return Err(PortError::Invalid("this network is not saved".into()));
+            }
+            wifi.state = WifiState::Disconnected;
+            wifi.ssid = None;
+            Ok(())
+        }
+
+        async fn set_wifi_country(&self, country: &str) -> PortResult<()> {
+            self.wifi.lock().unwrap().country = Some(country.into());
+            Ok(())
+        }
+
         async fn open_bluetooth_pairing(&self) -> PortResult<()> {
             *self.pairing.lock().unwrap() = true;
             let _ = self.changed.send("bluetooth");

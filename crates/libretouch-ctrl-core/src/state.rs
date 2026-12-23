@@ -190,6 +190,64 @@ pub struct BluetoothPairingSession {
     pub passkey: PairingCode,
 }
 
+/// How a phone hands over the Wi-Fi credentials.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WifiSetupMethod {
+    /// Wi-Fi Easy Connect: the phone scans the device's public key and sends
+    /// the credentials encrypted to it.
+    EasyConnect,
+    /// The device opens a network of its own, with a password made for the
+    /// occasion, and the phone uses the browser app there.
+    Network,
+}
+
+/// What the display shows while Wi-Fi is being set up.
+#[derive(Clone, Eq, PartialEq)]
+pub enum WifiSetupView {
+    Starting,
+    /// The Easy Connect code.
+    EasyConnect {
+        uri: String,
+    },
+    /// The code that joins the setup network; it carries the password.
+    JoinNetwork {
+        code: String,
+    },
+    /// A phone has joined: the address of the browser app.
+    OpenApp {
+        url: String,
+    },
+    Connecting,
+    Connected {
+        ssid: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl std::fmt::Debug for WifiSetupView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The join code contains the password.
+        formatter.write_str(match self {
+            Self::Starting => "Starting",
+            Self::EasyConnect { .. } => "EasyConnect",
+            Self::JoinNetwork { .. } => "JoinNetwork([REDACTED])",
+            Self::OpenApp { .. } => "OpenApp",
+            Self::Connecting => "Connecting",
+            Self::Connected { .. } => "Connected",
+            Self::Failed { .. } => "Failed",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WifiSetupSession {
+    pub operation: OperationId,
+    pub method: WifiSetupMethod,
+    pub view: WifiSetupView,
+}
+
 /// A request waiting for the person at the device; see
 /// [`crate::Command::RequestConfirmation`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -236,6 +294,8 @@ pub struct DeviceState {
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing_window: Option<OperationId>,
+    #[serde(skip)]
+    pub wifi_setup: Option<WifiSetupSession>,
     pub degraded: BTreeMap<Subsystem, DegradedReason>,
     pub idle_generation: u64,
     pub idle_armed: bool,
@@ -269,6 +329,7 @@ impl Default for DeviceState {
             confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,
+            wifi_setup: None,
             degraded: BTreeMap::new(),
             idle_generation: 0,
             idle_armed: false,

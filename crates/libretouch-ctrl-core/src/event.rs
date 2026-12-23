@@ -1,5 +1,6 @@
 use crate::{
     Command, CommandOrigin, OperationId, PairingCode, PersistentState, PlaybackMirror, Subsystem,
+    WifiSetupView,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,6 +39,13 @@ pub enum Event {
         operation: OperationId,
     },
     BluetoothPairingWindowClosed {
+        operation: OperationId,
+    },
+    WifiSetupChanged {
+        operation: OperationId,
+        view: WifiSetupView,
+    },
+    WifiSetupClosed {
         operation: OperationId,
     },
     PlaybackObserved(PlaybackMirror),

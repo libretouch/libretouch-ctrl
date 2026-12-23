@@ -210,6 +210,34 @@ async fn transport_seek_and_sources() {
 }
 
 #[tokio::test]
+async fn wifi_networks_are_listed_joined_and_forgotten() {
+    let h = Harness::new("http-wifi");
+    let (status, body) = h.call(Method::GET, "/api/v1/wifi", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "disconnected");
+    let (_, body) = h.call(Method::GET, "/api/v1/wifi/networks", None).await;
+    assert_eq!(body[0]["ssid"], "Home");
+
+    let connect = "/api/v1/wifi/connect";
+    let wrong = json!({"ssid": "Home", "password": "wrong horse"});
+    let (status, body) = h.call(Method::POST, connect, Some(wrong)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"], "the password is wrong");
+    let right = json!({"ssid": "Home", "password": "correct horse"});
+    let (status, _) = h.call(Method::POST, connect, Some(right)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let country = Some(json!({"country": "DE"}));
+    let (_, body) = h.call(Method::PATCH, "/api/v1/wifi", country).await;
+    assert_eq!(body["country"], "DE");
+    assert_eq!(body["ssid"], "Home");
+    let (status, _) = h
+        .call(Method::DELETE, "/api/v1/wifi/networks/Home", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn items_are_added_changed_and_removed() {
     let h = Harness::new("http-items");
     let items = "/api/v1/sources/radio/items";

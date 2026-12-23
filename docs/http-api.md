@@ -57,6 +57,10 @@ system bus. Properties emit `PropertiesChanged`.
 | `ActivatePreset(y slot)` | method | |
 | `BluetoothPairing` | property `b`, read | whether the pairing window is open |
 | `OpenBluetoothPairing()` | method | opens the 60 s window, as the long press does |
+| `Wifi` | property `(ssss)`, read | state, network name, IPv4 address, country |
+| `ScanWifi() -> a(sisb)` | method | networks in range and saved ones: name, signal in dBm, security, saved |
+| `JoinWifi(s ssid, s password, b hidden)` | method | joins and remembers a network; returns once connected |
+| `ForgetWifi(s ssid)`, `SetWifiCountry(s)` | method | |
 | `RequestConfirmation(s id, s name, s code)` | method | starts a 60 s confirmation: the display shows `name` and `code`, the Bluetooth LED blinks its confirm pattern. Fails with `org.libretouch.Error.Busy` if one is pending |
 | `CancelConfirmation(s id)` | method | |
 | `ConfirmationResult(s id, s result)` | signal | `"confirmed"`, `"rejected"`, `"expired"` |
@@ -122,6 +126,10 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `POST /api/v1/presets/{slot}/activate` | 204 |
 | `GET /api/v1/bluetooth` | `{ pairing: bool }` |
 | `POST /api/v1/bluetooth/pairing` | 202; opens the pairing window |
+| `GET`, `PATCH /api/v1/wifi` | `{ state, ssid, address, country }`; only `country` can be set |
+| `GET /api/v1/wifi/networks` | scans; `[ { ssid, signal, security, saved } ]` |
+| `POST /api/v1/wifi/connect` | `{ ssid, password?, hidden? }`; 204 once connected |
+| `DELETE /api/v1/wifi/networks/{ssid}` | forgets a saved network |
 | `GET /api/v1/clients` | `[ { id, name, kind: "app" \| "browser", created, last_used, current } ]` |
 | `DELETE /api/v1/clients/{id}` | 204; revokes. Deleting `current` is logging out |
 | `POST /api/v1/enrollments` *open* | see below |
@@ -173,7 +181,7 @@ data: {"level":42,"muted":false}
 ```
 
 Event names: `device`, `power`, `playback`, `volume`, `sound`, `sources`,
-`presets`, `bluetooth`. On connect the server first sends every resource once,
+`presets`, `bluetooth`, `wifi`. On connect the server first sends every resource once,
 so a client needs no separate initial fetch. A heartbeat comment every 25 s
 keeps proxies and phones from closing the stream. At most 8 concurrent event
 streams; the oldest is closed when a ninth arrives.

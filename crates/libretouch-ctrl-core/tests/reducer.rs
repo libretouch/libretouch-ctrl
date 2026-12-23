@@ -3,7 +3,8 @@ use std::time::Duration;
 use libretouch_ctrl_core::{
     AdapterStatus, AmplifierState, BataholaCommand, Command, CommandOrigin, DegradedReason,
     DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode, OperationId,
-    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause, reduce,
+    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause,
+    WifiSetupMethod, WifiSetupView, reduce,
 };
 
 fn policy() -> Policy {
@@ -1143,4 +1144,86 @@ fn a_device_name_is_trimmed_validated_persisted_and_applied() {
         CommandOrigin::Bus,
     );
     assert_eq!(long.state.device_name.as_deref(), Some("Kitchen"));
+}
+
+fn method(state: &DeviceState) -> Option<WifiSetupMethod> {
+    state.wifi_setup.as_ref().map(|setup| setup.method)
+}
+
+#[test]
+fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
+    let begin = |state, origin| command(state, Command::BeginWifiSetup, origin);
+    let idle = || active(PlaybackStatus::Stopped);
+    assert_eq!(method(&begin(idle(), CommandOrigin::Bus).state), None);
+    assert_eq!(method(&begin(idle(), CommandOrigin::Ir).state), None);
+    let without_display = DeviceState {
+        display: DisplayState::Unavailable,
+        ..idle()
+    };
+    assert_eq!(
+        method(&begin(without_display, CommandOrigin::Keypad).state),
+        None
+    );
+
+    let first = begin(idle(), CommandOrigin::Keypad).state;
+    assert_eq!(method(&first), Some(WifiSetupMethod::EasyConnect));
+    let old = first.wifi_setup.as_ref().unwrap().operation;
+
+    let aux = Command::SelectSource("aux".into());
+    let second = command(first, aux, CommandOrigin::Keypad);
+    assert_eq!(method(&second.state), Some(WifiSetupMethod::Network));
+    assert!(
+        !second
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(_))),
+        "the source stays"
+    );
+
+    // News from the way left behind changes nothing.
+    let late = Event::WifiSetupClosed { operation: old };
+    let state = reduce(second.state, late, policy()).state;
+    assert_eq!(method(&state), Some(WifiSetupMethod::Network));
+
+    let ended = command(state, Command::TogglePower, CommandOrigin::Keypad);
+    assert_eq!(method(&ended.state), None);
+    assert_eq!(ended.state.operating_mode, OperatingMode::Active);
+    assert!(
+        ended
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::StopWifiSetup { .. }))
+    );
+}
+
+#[test]
+fn a_client_can_be_confirmed_while_wifi_is_set_up() {
+    let mut state = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginWifiSetup,
+        CommandOrigin::Keypad,
+    )
+    .state;
+    let request = Command::RequestConfirmation {
+        id: "a".into(),
+        name: "Phone".into(),
+        code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
+    };
+    state = command(state, request, CommandOrigin::Bus).state;
+    let aux = Command::SelectSource("aux".into());
+    let answered = command(state, aux, CommandOrigin::Keypad);
+    assert!(answered.state.confirmation.is_none());
+    assert_eq!(
+        method(&answered.state),
+        Some(WifiSetupMethod::EasyConnect),
+        "Aux answered the question instead of switching"
+    );
+}
+
+#[test]
+fn the_join_code_stays_out_of_the_log() {
+    let view = WifiSetupView::JoinNetwork {
+        code: "WIFI:T:WPA;S:x;P:secret;;".into(),
+    };
+    assert!(!format!("{view:?}").contains("secret"));
 }

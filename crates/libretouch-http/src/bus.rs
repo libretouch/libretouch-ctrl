@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use batahola_core::SourceCapabilities;
 use batahola_ipc::metadata;
 use futures_util::StreamExt as _;
-use libretouch_control_ipc::{ControlProxy, PresetEntry, mode};
+use libretouch_control_ipc::{ControlProxy, PresetEntry, mode, wifi};
 use tokio::sync::broadcast;
 use zbus::Connection;
 use zbus::fdo::{self, PropertiesProxy};
@@ -20,7 +20,7 @@ use zbus::names::InterfaceName;
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
     Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView,
-    SoundView, SourceView, TrackView, Transport, VolumeView,
+    SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView, WifiState, WifiView,
 };
 
 /// Map a D-Bus failure onto what the API reports. By value, to fit
@@ -125,6 +125,7 @@ fn ctrl_resources(property: &str) -> &'static [&'static str] {
         "DeviceName" | "HasDisplay" => &["device"],
         "Presets" => &["presets"],
         "BluetoothPairing" => &["bluetooth"],
+        "Wifi" => &["wifi"],
         _ => &[],
     }
 }
@@ -255,6 +256,55 @@ impl Device for CtrlBus {
         Ok(BluetoothView {
             pairing: self.proxy.bluetooth_pairing().await.map_err(port_error)?,
         })
+    }
+
+    async fn wifi(&self) -> PortResult<WifiView> {
+        let status = self.proxy.wifi().await.map_err(port_error)?;
+        Ok(WifiView {
+            state: match status.state.as_str() {
+                wifi::CONNECTED => WifiState::Connected,
+                wifi::CONNECTING => WifiState::Connecting,
+                wifi::DISCONNECTED => WifiState::Disconnected,
+                _ => WifiState::Unavailable,
+            },
+            ssid: non_empty(status.ssid),
+            address: non_empty(status.address),
+            country: non_empty(status.country),
+        })
+    }
+
+    async fn wifi_networks(&self) -> PortResult<Vec<WifiNetworkView>> {
+        Ok(self
+            .proxy
+            .scan_wifi()
+            .await
+            .map_err(port_error)?
+            .into_iter()
+            .map(|network| WifiNetworkView {
+                ssid: network.ssid,
+                signal: (network.signal != 0).then_some(network.signal),
+                security: network.security,
+                saved: network.saved,
+            })
+            .collect())
+    }
+
+    async fn join_wifi(&self, ssid: &str, password: &str, hidden: bool) -> PortResult<()> {
+        self.proxy
+            .join_wifi(ssid, password, hidden)
+            .await
+            .map_err(port_error)
+    }
+
+    async fn forget_wifi(&self, ssid: &str) -> PortResult<()> {
+        self.proxy.forget_wifi(ssid).await.map_err(port_error)
+    }
+
+    async fn set_wifi_country(&self, country: &str) -> PortResult<()> {
+        self.proxy
+            .set_wifi_country(country)
+            .await
+            .map_err(port_error)
     }
 
     async fn open_bluetooth_pairing(&self) -> PortResult<()> {

@@ -22,6 +22,8 @@ pub enum Command {
     },
     ClearPreset(PresetSlot),
     BeginBluetoothPairing,
+    /// Show the codes a phone sets up the Wi-Fi connection with.
+    BeginWifiSetup,
     CancelForeground,
     /// Ask the person at the device to confirm a request, such as a client
     /// enrolling over the network: the display shows `name` and `code`, the

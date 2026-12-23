@@ -4,6 +4,7 @@ use crate::{
     AdapterStatus, AmplifierState, BataholaCommand, BluetoothPairingSession, Command,
     CommandOrigin, ConfirmationOutcome, ConfirmationSession, DegradedReason, DeviceState, Effect,
     Event, OperatingMode, OperationId, PlaybackStatus, Subsystem, VolumeDirection, WakeCause,
+    WifiSetupMethod, WifiSetupSession, WifiSetupView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +77,25 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             if state.bluetooth_pairing_window == Some(operation) {
                 state.bluetooth_pairing_window = None;
                 state.bluetooth_pairing = None;
+                if is_idle(&state) {
+                    arm_idle(&mut state, policy, &mut effects);
+                }
+            }
+        }
+        Event::WifiSetupChanged { operation, view } => {
+            if let Some(session) = &mut state.wifi_setup
+                && session.operation == operation
+            {
+                session.view = view;
+            }
+        }
+        Event::WifiSetupClosed { operation } => {
+            if state
+                .wifi_setup
+                .as_ref()
+                .is_some_and(|session| session.operation == operation)
+            {
+                state.wifi_setup = None;
                 if is_idle(&state) {
                     arm_idle(&mut state, policy, &mut effects);
                 }
@@ -327,6 +347,10 @@ fn handle_command(
         return;
     }
 
+    if steer_wifi_setup_for_physical_command(state, &command, origin, policy, effects) {
+        return;
+    }
+
     match command {
         Command::SetActive(active) => set_active(state, active, wake_cause(origin), effects),
         Command::TogglePower => {
@@ -395,6 +419,19 @@ fn handle_command(
         }
         Command::BeginBluetoothPairing => {
             begin_bluetooth_pairing(state, origin, policy, effects);
+        }
+        Command::BeginWifiSetup => {
+            // Only someone at the device may open it to a new network, and
+            // without a display there is no code to scan.
+            if matches!(origin, CommandOrigin::Keypad)
+                && matches!(
+                    state.display,
+                    crate::DisplayState::Visible | crate::DisplayState::Blank
+                )
+            {
+                close_bluetooth_pairing(state, effects);
+                start_wifi_setup(state, WifiSetupMethod::EasyConnect, effects);
+            }
         }
         command @ (Command::RequestConfirmation { .. }
         | Command::CancelConfirmation { .. }
@@ -533,6 +570,65 @@ fn dismiss_bluetooth_pairing_for_physical_command(
     true
 }
 
+/// While the Wi-Fi setup codes are shown, the source key switches between the
+/// two ways, and the power key ends it; neither does its usual action then.
+/// Every other key keeps working.
+fn steer_wifi_setup_for_physical_command(
+    state: &mut DeviceState,
+    command: &Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
+        return false;
+    }
+    let Some(session) = &state.wifi_setup else {
+        return false;
+    };
+    match command {
+        Command::SelectSource(_) if matches!(origin, CommandOrigin::Keypad) => {
+            let method = match session.method {
+                WifiSetupMethod::EasyConnect => WifiSetupMethod::Network,
+                WifiSetupMethod::Network => WifiSetupMethod::EasyConnect,
+            };
+            start_wifi_setup(state, method, effects);
+            true
+        }
+        Command::TogglePower | Command::CancelForeground => {
+            stop_wifi_setup(state, effects);
+            if is_idle(state) {
+                arm_idle(state, policy, effects);
+            }
+            true
+        }
+        Command::BeginBluetoothPairing => {
+            stop_wifi_setup(state, effects);
+            false
+        }
+        _ => false,
+    }
+}
+
+fn start_wifi_setup(state: &mut DeviceState, method: WifiSetupMethod, effects: &mut Vec<Effect>) {
+    let operation = state.allocate_operation();
+    state.wifi_setup = Some(WifiSetupSession {
+        operation,
+        method,
+        view: WifiSetupView::Starting,
+    });
+    cancel_idle(state, effects);
+    effects.push(Effect::StartWifiSetup { operation, method });
+}
+
+fn stop_wifi_setup(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    if let Some(session) = state.wifi_setup.take() {
+        effects.push(Effect::StopWifiSetup {
+            operation: session.operation,
+        });
+    }
+}
+
 fn begin_bluetooth_pairing(
     state: &mut DeviceState,
     origin: &CommandOrigin,
@@ -651,6 +747,7 @@ fn is_idle(state: &DeviceState) -> bool {
         && state.confirmation.is_none()
         && state.bluetooth_pairing.is_none()
         && state.bluetooth_pairing_window.is_none()
+        && state.wifi_setup.is_none()
 }
 
 fn reconcile_idle(
@@ -695,6 +792,7 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.confirmation == right.confirmation
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window
+        && left.wifi_setup == right.wifi_setup
         && left.degraded == right.degraded
 }
 

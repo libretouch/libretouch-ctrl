@@ -12,6 +12,7 @@ mod displayd;
 mod input;
 mod persistence;
 mod ports;
+mod wifi;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,6 +68,12 @@ async fn main() -> Result<()> {
         .bluetooth
         .enabled
         .then(|| bluetooth::BluetoothManager::new(config.bluetooth.clone()));
+    let (wifi, wifi_task) = if config.wifi.enabled {
+        let (handle, task) = wifi::spawn(config.wifi.clone());
+        (handle, Some(task))
+    } else {
+        (wifi::WifiHandle::disabled(), None)
+    };
     let (confirmations, _) = tokio::sync::broadcast::channel(16);
     let (coordinator, task) = coordinator::spawn(
         128,
@@ -77,11 +84,15 @@ async fn main() -> Result<()> {
             display: config.display.enabled.then_some(display_queue.clone()),
             persistence: persistence.clone(),
             bluetooth: bluetooth.clone(),
+            wifi: wifi.clone(),
             confirmations: confirmations.clone(),
         }),
     );
     if let Some(bluetooth) = &bluetooth {
         bluetooth.attach_coordinator(coordinator.clone());
+    }
+    if let Some(task) = wifi_task {
+        task.start(coordinator.clone());
     }
     persistence.attach_coordinator(coordinator.clone());
     if config.control.enabled {
@@ -104,6 +115,7 @@ async fn main() -> Result<()> {
                         connection,
                         control_coordinator,
                         control_bus::DeviceInfo::read(),
+                        wifi,
                         receiver,
                     )
                     .await

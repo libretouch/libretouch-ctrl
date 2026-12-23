@@ -5,7 +5,7 @@
 //! is subject to the same policy as the keys and the API. Properties are read
 //! from the coordinator's published state and signalled when it changes.
 
-use libretouch_control_ipc::{PresetEntry, mode, outcome};
+use libretouch_control_ipc::{PresetEntry, WifiNetwork, WifiStatus, mode, outcome};
 use libretouch_ctrl_core::{
     Command, CommandOrigin, ConfirmationOutcome, DeviceState, DisplayState, OperatingMode,
     PairingCode, Preset, PresetSlot,
@@ -15,6 +15,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
 use crate::coordinator::CoordinatorHandle;
+use crate::wifi::{WifiError, WifiHandle};
 
 /// Fixed facts about the device, read once at startup.
 #[derive(Clone, Debug, Default)]
@@ -79,6 +80,7 @@ pub enum ControlError {
 struct ControlService {
     coordinator: CoordinatorHandle,
     info: DeviceInfo,
+    wifi: WifiHandle,
 }
 
 impl ControlService {
@@ -97,6 +99,15 @@ impl ControlService {
 
 fn slot(value: u8) -> fdo::Result<PresetSlot> {
     PresetSlot::new(value).ok_or_else(|| fdo::Error::InvalidArgs("slot must be 1..=6".into()))
+}
+
+#[allow(clippy::needless_pass_by_value)] // to fit `map_err`
+fn wifi_error(error: WifiError) -> fdo::Error {
+    match error {
+        WifiError::Unavailable => fdo::Error::ServiceUnknown(error.to_string()),
+        WifiError::Invalid(detail) => fdo::Error::InvalidArgs(detail),
+        WifiError::Failed(detail) => fdo::Error::Failed(detail),
+    }
 }
 
 fn mode_of(state: &DeviceState) -> &'static str {
@@ -255,6 +266,30 @@ impl ControlService {
         self.command(Command::BeginBluetoothPairing).await
     }
 
+    #[zbus(property)]
+    async fn wifi(&self) -> WifiStatus {
+        self.wifi.status().borrow().clone()
+    }
+
+    async fn scan_wifi(&self) -> fdo::Result<Vec<WifiNetwork>> {
+        self.wifi.scan().await.map_err(wifi_error)
+    }
+
+    async fn join_wifi(&self, ssid: String, password: String, hidden: bool) -> fdo::Result<()> {
+        self.wifi
+            .join(ssid, password, hidden)
+            .await
+            .map_err(wifi_error)
+    }
+
+    async fn forget_wifi(&self, ssid: String) -> fdo::Result<()> {
+        self.wifi.forget(ssid).await.map_err(wifi_error)
+    }
+
+    async fn set_wifi_country(&self, country: String) -> fdo::Result<()> {
+        self.wifi.set_country(country).await.map_err(wifi_error)
+    }
+
     async fn request_confirmation(
         &self,
         id: String,
@@ -319,14 +354,20 @@ pub async fn serve(
     connection: Connection,
     coordinator: CoordinatorHandle,
     info: DeviceInfo,
+    wifi: WifiHandle,
     confirmations: broadcast::Receiver<(String, ConfirmationOutcome)>,
 ) -> zbus::Result<()> {
     let mut states = coordinator.subscribe();
+    let mut wifi_status = wifi.status();
     connection
         .object_server()
         .at(
             libretouch_control_ipc::OBJECT_PATH,
-            ControlService { coordinator, info },
+            ControlService {
+                coordinator,
+                info,
+                wifi,
+            },
         )
         .await?;
     connection
@@ -353,6 +394,14 @@ pub async fn serve(
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
             }
+        }
+    });
+
+    let wifi_iface = iface.clone();
+    tokio::spawn(async move {
+        while wifi_status.changed().await.is_ok() {
+            let service = wifi_iface.get().await;
+            let _ = service.wifi_changed(wifi_iface.signal_emitter()).await;
         }
     });
 
@@ -521,9 +570,15 @@ mod tests {
             let server = bus.connect().await;
             let for_server = coordinator.clone();
             tokio::spawn(async move {
-                serve(server, for_server, DeviceInfo::default(), receiver)
-                    .await
-                    .unwrap();
+                serve(
+                    server,
+                    for_server,
+                    DeviceInfo::default(),
+                    WifiHandle::disabled(),
+                    receiver,
+                )
+                .await
+                .unwrap();
             });
 
             let client = bus.connect().await;

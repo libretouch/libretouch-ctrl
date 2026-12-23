@@ -76,6 +76,20 @@ export interface Bluetooth {
   pairing: boolean;
 }
 
+export interface Wifi {
+  state: 'unavailable' | 'disconnected' | 'connecting' | 'connected';
+  ssid: string | null;
+  address: string | null;
+  country: string | null;
+}
+
+export interface WifiNetwork {
+  ssid: string;
+  signal: number | null;
+  security: 'open' | 'password' | 'unsupported';
+  saved: boolean;
+}
+
 export interface Client {
   id: string;
   name: string;
@@ -103,6 +117,7 @@ export interface Resources {
   sources: Source[];
   presets: Preset[];
   bluetooth: Bluetooth;
+  wifi: Wifi;
 }
 
 export const RESOURCE_NAMES = [
@@ -114,4 +129,5 @@ export const RESOURCE_NAMES = [
   'sources',
   'presets',
   'bluetooth',
+  'wifi',
 ] as const satisfies readonly (keyof Resources)[];

@@ -346,6 +346,82 @@ paths:
         "202": { description: Opened }
         default: { $ref: "#/components/responses/Problem" }
 
+  /wifi:
+    get:
+      summary: The Wi-Fi connection
+      responses:
+        "200":
+          description: Wi-Fi
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Wifi" }
+        default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Set the country, which decides the channels that may be used
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                country: { type: string, pattern: "^[A-Z]{2}$" }
+      responses:
+        "200":
+          description: Wi-Fi
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Wifi" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /wifi/networks:
+    get:
+      summary: Look for networks
+      description: |
+        Scans, which takes a few seconds. Strongest first, then saved
+        networks that are out of range.
+      responses:
+        "200":
+          description: Networks
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WifiNetwork" }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /wifi/networks/{ssid}:
+    parameters:
+      - { name: ssid, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Forget a saved network
+      responses:
+        "204": { description: Forgotten }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /wifi/connect:
+    post:
+      summary: Join a network and remember it
+      description: |
+        Answers once connected, within about 30 seconds. A network that
+        cannot be joined is not kept; the detail of the problem says why.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ssid]
+              properties:
+                ssid: { type: string }
+                password: { type: string, description: Empty for an open network }
+                hidden: { type: boolean, default: false }
+      responses:
+        "204": { description: Connected }
+        default: { $ref: "#/components/responses/Problem" }
+
   /clients:
     get:
       summary: Enrolled clients
@@ -436,7 +512,7 @@ paths:
       summary: Server-Sent Events, one per changed resource
       description: |
         Each event is named after a resource (device, power, playback,
-        volume, sound, sources, presets, bluetooth) and carries its full
+        volume, sound, sources, presets, bluetooth, wifi) and carries its full
         representation as JSON. Every resource is sent once when the stream
         opens. At most eight streams; a ninth ends the oldest.
       responses:
@@ -509,6 +585,26 @@ components:
             items: { $ref: "#/components/schemas/Item" }
 
   schemas:
+    Wifi:
+      type: object
+      required: [state, ssid, address, country]
+      properties:
+        state:
+          type: string
+          enum: [unavailable, disconnected, connecting, connected]
+        ssid: { type: [string, "null"] }
+        address: { type: [string, "null"] }
+        country: { type: [string, "null"] }
+    WifiNetwork:
+      type: object
+      required: [ssid, signal, security, saved]
+      properties:
+        ssid: { type: string }
+        signal:
+          type: [integer, "null"]
+          description: In dBm; null for a saved network that is out of range
+        security: { type: string, enum: [open, password, unsupported] }
+        saved: { type: boolean }
     Problem:
       type: object
       required: [type, title, status]

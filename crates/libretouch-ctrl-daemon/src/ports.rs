@@ -10,6 +10,7 @@ use crate::batahola::{BataholaPort, PortError};
 use crate::bluetooth::BluetoothManager;
 use crate::display::DisplayQueue;
 use crate::persistence::PersistenceHandle;
+use crate::wifi::WifiHandle;
 
 #[async_trait]
 pub trait EffectDispatcher: Send + Sync + 'static {
@@ -52,6 +53,8 @@ impl EffectDispatcher for NoopPorts {
             | Effect::Persist(_)
             | Effect::OpenBluetoothPairing { .. }
             | Effect::CloseBluetoothPairing { .. }
+            | Effect::StartWifiSetup { .. }
+            | Effect::StopWifiSetup { .. }
             | Effect::ConfirmationResolved { .. }
             | Effect::ApplyDeviceName(_) => Vec::new(),
             Effect::ArmIdleTimer { .. }
@@ -70,6 +73,7 @@ pub struct Ports {
     pub display: Option<DisplayQueue>,
     pub persistence: PersistenceHandle,
     pub bluetooth: Option<BluetoothManager>,
+    pub wifi: WifiHandle,
     /// Where confirmation outcomes go: the D-Bus interface's signal.
     pub confirmations: tokio::sync::broadcast::Sender<(String, ConfirmationOutcome)>,
 }
@@ -159,6 +163,17 @@ impl EffectDispatcher for Ports {
                 if let Some(bluetooth) = &self.bluetooth {
                     bluetooth.close_pairing(operation).await;
                 }
+                Vec::new()
+            }
+            Effect::StartWifiSetup { operation, method } => {
+                if self.wifi.start_setup(operation, method).await {
+                    Vec::new()
+                } else {
+                    vec![Event::WifiSetupClosed { operation }]
+                }
+            }
+            Effect::StopWifiSetup { operation } => {
+                self.wifi.stop_setup(operation).await;
                 Vec::new()
             }
             Effect::ArmIdleTimer { .. }

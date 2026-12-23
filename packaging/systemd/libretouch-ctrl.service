@@ -24,7 +24,7 @@ User=libretouch-ctrl
 Group=libretouch-ctrl
 # libretouch-display is what the display server's bus policy checks.
 # `video` is gone with the DRM code: the panel is reached over D-Bus now.
-SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display libretouch-led
+SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display libretouch-led libretouch-wifi
 NoNewPrivileges=true
 CapabilityBoundingSet=
 AmbientCapabilities=
