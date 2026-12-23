@@ -7,11 +7,16 @@ import { RESOURCE_NAMES, type Resources } from './types';
 
 export type Connection = 'checking' | 'unauthenticated' | 'connected' | 'offline';
 
+/** The server sends something at least every 15 seconds. */
+const SILENCE_MS = 40_000;
+
 class Live {
   connection = $state<Connection>('checking');
   resources = $state<Partial<Resources>>({});
   private source: EventSource | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private watchdog: ReturnType<typeof setInterval> | null = null;
+  private heard = 0;
 
   /** Find out whether this browser is enrolled, then follow the device. */
   async start(): Promise<void> {
@@ -31,11 +36,31 @@ class Live {
     this.follow();
   }
 
+  /**
+   * Open the stream again, which brings every resource anew. For when the
+   * page may have slept: a phone suspends hidden pages, and the connection
+   * can be dead without the browser reporting it.
+   */
+  refresh(): void {
+    if (this.source) this.follow();
+    else if (this.retry) void this.start();
+  }
+
   private follow(): void {
+    this.stop();
     const source = new EventSource('/api/v1/events');
     this.source = source;
+    this.heard = Date.now();
+    this.watchdog = setInterval(() => {
+      if (Date.now() - this.heard > SILENCE_MS) this.refresh();
+    }, 5000);
+    source.addEventListener('ping', () => {
+      this.heard = Date.now();
+      this.connection = 'connected';
+    });
     for (const name of RESOURCE_NAMES) {
       source.addEventListener(name, (event) => {
+        this.heard = Date.now();
         this.resources[name] = JSON.parse((event as MessageEvent<string>).data);
         this.connection = 'connected';
       });
@@ -61,6 +86,8 @@ class Live {
     this.source = null;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = null;
   }
 }
 

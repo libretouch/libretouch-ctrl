@@ -59,13 +59,15 @@ fn port_error(error: zbus::Error) -> PortError {
 }
 
 /// Forward `PropertiesChanged` of `interface` on `destination`/`path` as
-/// resource names.
+/// resource names, and `all` of them when a new process takes `destination`:
+/// a restarted daemon starts from its own state without announcing it.
 async fn watch_properties(
     connection: Connection,
     destination: &'static str,
     path: &'static str,
     interface: &'static str,
     map: fn(&str) -> &'static [&'static str],
+    all: &'static [&'static str],
     changed: broadcast::Sender<&'static str>,
 ) {
     let properties = async {
@@ -87,8 +89,27 @@ async fn watch_properties(
         tracing::error!(destination, "cannot watch properties");
         return;
     };
+    let Ok(mut owners) = properties.inner().receive_owner_changed().await else {
+        tracing::error!(destination, "cannot watch for restarts");
+        return;
+    };
     let wanted = InterfaceName::from_static_str_unchecked(interface);
-    while let Some(signal) = stream.next().await {
+    loop {
+        let signal = tokio::select! {
+            owner = owners.next() => match owner {
+                Some(owner) => {
+                    for resource in all.iter().filter(|_| owner.is_some()) {
+                        let _ = changed.send(resource);
+                    }
+                    continue;
+                }
+                None => return,
+            },
+            signal = stream.next() => match signal {
+                Some(signal) => signal,
+                None => return,
+            },
+        };
         let Ok(args) = signal.args() else { continue };
         if args.interface_name() != &wanted {
             continue;
@@ -148,6 +169,7 @@ impl CtrlBus {
             libretouch_control_ipc::OBJECT_PATH,
             libretouch_control_ipc::INTERFACE,
             ctrl_resources,
+            &["device", "power", "presets", "bluetooth", "wifi"],
             bus.changed.clone(),
         ));
         let mut results = bus.proxy.receive_confirmation_result().await?;
@@ -374,6 +396,7 @@ impl BataholaBus {
             batahola_ipc::names::DAEMON_OBJECT_PATH,
             batahola_ipc::names::CONTROL_INTERFACE,
             batahola_resources,
+            &["playback", "volume", "sound", "sources"],
             bus.changed.clone(),
         ));
         let mut sources = bus.proxy.receive_sources_changed().await?;

@@ -21,7 +21,17 @@
     const update = () => (hash = location.hash || '#/');
     window.addEventListener('hashchange', update);
     void live.start();
+    // Back from another app, from the back/forward cache, or from no network.
+    const wake = () => {
+      if (document.visibilityState === 'visible') live.refresh();
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('pageshow', wake);
+    window.addEventListener('online', wake);
     return () => {
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('online', wake);
       window.removeEventListener('hashchange', update);
       live.stop();
     };

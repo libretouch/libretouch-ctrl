@@ -31,6 +31,11 @@ pub const RESOURCES: [&str; 9] = [
     "wifi",
 ];
 
+/// How often an otherwise silent stream carries a `ping`. An event rather than
+/// a comment: browsers do not show comments to the page, which could then not
+/// tell a quiet device from a dead connection.
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+
 /// At most this many open event streams.
 pub const MAX_STREAMS: usize = 8;
 
@@ -173,7 +178,7 @@ pub fn stream(
     });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
-            .interval(Duration::from_secs(25))
-            .text("keep-alive"),
+            .interval(PING_INTERVAL)
+            .event(Event::default().event("ping").data("{}")),
     )
 }

@@ -514,7 +514,9 @@ paths:
         Each event is named after a resource (device, power, playback,
         volume, sound, sources, presets, bluetooth, wifi) and carries its full
         representation as JSON. Every resource is sent once when the stream
-        opens. At most eight streams; a ninth ends the oldest.
+        opens. At most eight streams; a ninth ends the oldest. After 15
+        seconds without a change a `ping` event follows; a client that hears
+        nothing for much longer should open the stream again.
       responses:
         "200":
           description: The event stream
