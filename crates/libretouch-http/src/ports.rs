@@ -110,6 +110,9 @@ pub struct SourceView {
     pub id: String,
     pub name: String,
     pub active: bool,
+    /// Whether it is there now. Activating one that is not connects to it
+    /// first, which takes a few seconds and can fail.
+    pub connected: bool,
     pub browsable: bool,
     pub searchable: bool,
     /// Whether it has a list the user can edit; see [`ItemView::writable`].
@@ -608,6 +611,7 @@ pub mod fake {
                     browsable: false,
                     searchable: false,
                     editable: false,
+                    connected: true,
                 })
                 .collect())
         }

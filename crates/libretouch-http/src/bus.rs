@@ -557,6 +557,7 @@ impl Player for BataholaBus {
                     browsable: capabilities.contains(SourceCapabilities::BROWSE),
                     searchable: capabilities.contains(SourceCapabilities::SEARCH),
                     editable: capabilities.contains(SourceCapabilities::EDITABLE),
+                    connected: !capabilities.contains(SourceCapabilities::DISCONNECTED),
                     name: source.display_name,
                     id: source.id,
                 }

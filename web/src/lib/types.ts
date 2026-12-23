@@ -49,6 +49,7 @@ export interface Source {
   browsable: boolean;
   searchable: boolean;
   editable: boolean;
+  connected: boolean;
 }
 
 export interface Item {

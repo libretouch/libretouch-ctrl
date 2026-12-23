@@ -27,6 +27,28 @@
 
   const here = $derived(trail.at(-1) ?? null);
 
+  // A source that was not there when it was chosen. The speaker connects to
+  // it first, and lets go of it again if that fails.
+  let awaited: { id: string; name: string; taken: boolean } | null = null;
+
+  async function select(source: Source) {
+    awaited = source.connected ? null : { id: source.id, name: source.name, taken: false };
+    await notice.run(() => api.activateSource(source.id));
+  }
+
+  $effect(() => {
+    const source = sources.find((candidate) => candidate.id === awaited?.id);
+    if (!awaited || !source) return;
+    if (source.connected) awaited = null;
+    else if (source.active) awaited.taken = true;
+    else if (awaited.taken) {
+      if (!sources.some((other) => other.active)) {
+        notice.show(`Could not connect to ${awaited.name}. Is it nearby, with Bluetooth on?`);
+      }
+      awaited = null;
+    }
+  });
+
   async function load(action: () => Promise<Item[]>) {
     const current = ++request;
     loading = true;
@@ -272,15 +294,19 @@
       {#each sources as source (source.id)}
         <li>
           <span class="grow ellipsis">{source.name}</span>
-          {#if source.active}<span class="muted">playing</span>{/if}
+          {#if !source.connected}
+            <span class="muted">{source.active ? 'connecting…' : 'not connected'}</span>
+          {:else if source.active}
+            <span class="muted">playing</span>
+          {/if}
           {#if source.browsable || source.searchable}
             <button onclick={() => enter(source)}>Browse</button>
           {/if}
           <button
             class={{ primary: !source.active }}
             disabled={source.active}
-            onclick={() => notice.run(() => api.activateSource(source.id))}
-          >Select</button>
+            onclick={() => select(source)}
+          >{source.connected ? 'Select' : 'Connect'}</button>
         </li>
       {/each}
     </ul>

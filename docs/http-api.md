@@ -113,7 +113,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PATCH /api/v1/volume` | `{ level?, muted? }` |
 | `GET /api/v1/sound` | `{ bass: -9..0 }` |
 | `PATCH /api/v1/sound` | `{ bass }` |
-| `GET /api/v1/sources` | `[ { id, name, active, browsable, searchable, editable } ]` |
+| `GET /api/v1/sources` | `[ { id, name, active, connected, browsable, searchable, editable } ]` |
 | `POST /api/v1/sources/{id}/activate` | 204 |
 | `GET /api/v1/sources/{id}/items?path=` | `[ item ]` |
 | `GET /api/v1/sources/{id}/search?q=&limit=` | `[ item ]` |
