@@ -6,6 +6,7 @@ mod batahola;
 mod batahola_bus;
 mod bluetooth;
 mod config;
+mod control_bus;
 mod coordinator;
 mod display;
 mod displayd;
@@ -102,6 +103,7 @@ async fn main() -> Result<()> {
         .bluetooth
         .enabled
         .then(|| bluetooth::BluetoothManager::new(config.bluetooth.clone()));
+    let (confirmations, _) = tokio::sync::broadcast::channel(16);
     let (coordinator, task) = coordinator::spawn(
         128,
         config.policy(),
@@ -112,6 +114,7 @@ async fn main() -> Result<()> {
             persistence: persistence.clone(),
             pairing: pairing.clone(),
             bluetooth: bluetooth.clone(),
+            confirmations: confirmations.clone(),
         }),
     );
     if let Some(bluetooth) = &bluetooth {
@@ -121,6 +124,37 @@ async fn main() -> Result<()> {
         pairing.attach_coordinator(coordinator.clone());
     }
     persistence.attach_coordinator(coordinator.clone());
+    if config.control.enabled {
+        let control = config.control.clone();
+        let control_coordinator = coordinator.clone();
+        let receiver = confirmations.subscribe();
+        tokio::spawn(async move {
+            let connection = match (&control.address, control.bus.as_str()) {
+                (Some(address), _) => {
+                    zbus::connection::Builder::address(address.as_str())
+                        .build()
+                        .await
+                }
+                (None, "session") => zbus::Connection::session().await,
+                (None, _) => zbus::Connection::system().await,
+            };
+            let result = match connection {
+                Ok(connection) => {
+                    control_bus::serve(
+                        connection,
+                        control_coordinator,
+                        control_bus::DeviceInfo::read(),
+                        receiver,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::error!(%error, "org.libretouch.Control1 is not available");
+            }
+        });
+    }
     let bridge_coordinator = coordinator.clone();
     tokio::spawn(async move {
         let mut bridge = CoordinatorBridge::default();
@@ -142,6 +176,7 @@ async fn main() -> Result<()> {
                 .send_acknowledged(Event::PersistentLoaded(Box::new(
                     libretouch_ctrl_core::PersistentState {
                         presets: document.presets,
+                        device_name: document.device_name,
                     },
                 )))
                 .await?;

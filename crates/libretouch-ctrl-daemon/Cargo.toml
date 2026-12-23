@@ -24,6 +24,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 libretouch-ctrl-core.workspace = true
+libretouch-control-ipc.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

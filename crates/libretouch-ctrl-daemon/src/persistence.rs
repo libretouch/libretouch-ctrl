@@ -48,6 +48,8 @@ impl std::fmt::Debug for ApiClientRecord {
 pub struct StateDocument {
     pub schema_version: u32,
     pub presets: [Option<Preset>; 6],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub api_clients: Vec<ApiClientRecord>,
 }
 
@@ -56,6 +58,7 @@ impl Default for StateDocument {
         Self {
             schema_version: SCHEMA_VERSION,
             presets: std::array::from_fn(|_| None),
+            device_name: None,
             api_clients: Vec::new(),
         }
     }
@@ -111,6 +114,7 @@ impl PersistenceHandle {
                 match request {
                     Request::Presets(state) => {
                         candidate.presets = state.presets;
+                        candidate.device_name = state.device_name;
                         dirty = true;
                     }
                     Request::AddClient(client, reply) => {
@@ -534,6 +538,7 @@ mod tests {
             handle
                 .replace_presets(PersistentState {
                     presets: [Some(preset), None, None, None, None, None],
+                    device_name: None,
                 })
                 .await
                 .unwrap();

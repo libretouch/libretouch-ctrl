@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use std::sync::Arc;
 
-use libretouch_ctrl_core::{BataholaCommand, DeviceState, Effect, EffectError, Event, Subsystem};
+use libretouch_ctrl_core::{
+    BataholaCommand, ConfirmationOutcome, DeviceState, Effect, EffectError, Event, Subsystem,
+};
 
 use crate::amplifier::{AmplifierPort, effect_error as amplifier_effect_error};
 use crate::api::PairingManager;
@@ -52,8 +54,12 @@ impl EffectDispatcher for NoopPorts {
             | Effect::OpenApiPairing { .. }
             | Effect::CloseApiPairing { .. }
             | Effect::OpenBluetoothPairing { .. }
-            | Effect::CloseBluetoothPairing { .. } => Vec::new(),
-            Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
+            | Effect::CloseBluetoothPairing { .. }
+            | Effect::ConfirmationResolved { .. }
+            | Effect::ApplyDeviceName(_) => Vec::new(),
+            Effect::ArmIdleTimer { .. }
+            | Effect::CancelIdleTimer { .. }
+            | Effect::ArmConfirmationTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")
             }
         }
@@ -68,9 +74,12 @@ pub struct Ports {
     pub persistence: PersistenceHandle,
     pub pairing: Option<PairingManager>,
     pub bluetooth: Option<BluetoothManager>,
+    /// Where confirmation outcomes go: the D-Bus interface's signal.
+    pub confirmations: tokio::sync::broadcast::Sender<(String, ConfirmationOutcome)>,
 }
 
 #[async_trait]
+#[allow(clippy::too_many_lines)] // One arm per effect keeps the dispatch table in one place.
 impl EffectDispatcher for Ports {
     async fn execute(&self, effect: Effect, state: DeviceState) -> Vec<Event> {
         match effect {
@@ -108,8 +117,22 @@ impl EffectDispatcher for Ports {
                 }]
             }
             Effect::Render => {
+                if let Some(bluetooth) = &self.bluetooth {
+                    bluetooth.set_confirming(state.confirmation.is_some());
+                }
                 if let Some(display) = &self.display {
                     display.enqueue(state);
+                }
+                Vec::new()
+            }
+            Effect::ConfirmationResolved { id, outcome } => {
+                tracing::info!(outcome = outcome.as_str(), "confirmation resolved");
+                let _ = self.confirmations.send((id, outcome));
+                Vec::new()
+            }
+            Effect::ApplyDeviceName(name) => {
+                if let Some(bluetooth) = &self.bluetooth {
+                    bluetooth.set_alias(name);
                 }
                 Vec::new()
             }
@@ -161,7 +184,9 @@ impl EffectDispatcher for Ports {
                 }
                 Vec::new()
             }
-            Effect::ArmIdleTimer { .. } | Effect::CancelIdleTimer { .. } => {
+            Effect::ArmIdleTimer { .. }
+            | Effect::CancelIdleTimer { .. }
+            | Effect::ArmConfirmationTimer { .. } => {
                 unreachable!("timer effects are owned by the coordinator")
             }
         }

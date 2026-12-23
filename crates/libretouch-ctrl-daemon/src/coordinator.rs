@@ -137,6 +137,18 @@ pub fn spawn(
                         });
                     }
                     Effect::CancelIdleTimer { .. } => {}
+                    Effect::ArmConfirmationTimer { id, deadline } => {
+                        let timer_sender = coordinator_sender.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(deadline).await;
+                            let _ = timer_sender
+                                .send(Envelope {
+                                    event: Some(Event::ConfirmationExpired { id }),
+                                    acknowledgement: None,
+                                })
+                                .await;
+                        });
+                    }
                     effect => {
                         if effect_sender.send(effect).await.is_err() {
                             return;
@@ -250,6 +262,7 @@ mod tests {
                 idle_timeout: Duration::from_mins(1),
                 volume_step: 0.05,
                 bluetooth_pairing_window: Duration::from_mins(1),
+                confirmation_window: Duration::from_mins(1),
             },
             ports.clone(),
         );

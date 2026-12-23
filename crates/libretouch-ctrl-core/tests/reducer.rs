@@ -11,6 +11,7 @@ fn policy() -> Policy {
         idle_timeout: Duration::from_secs(30),
         volume_step: 0.1,
         bluetooth_pairing_window: Duration::from_mins(1),
+        confirmation_window: Duration::from_mins(1),
     }
 }
 
@@ -1107,4 +1108,170 @@ fn nothing_wakes_a_device_that_is_shutting_down() {
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
     let result = reduce(result.state, Event::SourcePluginActivated, policy());
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+}
+
+fn request(state: DeviceState, id: &str) -> libretouch_ctrl_core::Reduction {
+    command(
+        state,
+        Command::RequestConfirmation {
+            id: id.into(),
+            name: "Phone".into(),
+            code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
+        },
+        CommandOrigin::Bus,
+    )
+}
+
+fn resolved(effects: &[Effect]) -> Option<(String, libretouch_ctrl_core::ConfirmationOutcome)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::ConfirmationResolved { id, outcome } => Some((id.clone(), *outcome)),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_source_key_confirms_a_pending_request_instead_of_switching_source() {
+    let requested = request(active(PlaybackStatus::Playing), "e1");
+    assert!(requested.state.confirmation.is_some());
+    assert!(requested.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::ArmConfirmationTimer { id, .. } if id == "e1"
+    )));
+    let answered = command(
+        requested.state,
+        Command::SelectSource("aux".into()),
+        CommandOrigin::Keypad,
+    );
+    assert!(answered.state.confirmation.is_none());
+    assert_eq!(
+        resolved(&answered.effects),
+        Some((
+            "e1".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Confirmed
+        ))
+    );
+    assert!(
+        !answered
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(_)))
+    );
+}
+
+#[test]
+fn the_power_key_rejects_and_does_not_enter_standby() {
+    let requested = request(active(PlaybackStatus::Playing), "e2");
+    let answered = command(requested.state, Command::TogglePower, CommandOrigin::Keypad);
+    assert_eq!(
+        resolved(&answered.effects),
+        Some((
+            "e2".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Rejected
+        ))
+    );
+    assert_eq!(answered.state.operating_mode, OperatingMode::Active);
+}
+
+#[test]
+fn volume_keeps_working_and_a_remote_cannot_confirm() {
+    let requested = request(active(PlaybackStatus::Playing), "e3");
+    let volume = command(
+        requested.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Keypad,
+    );
+    assert!(volume.state.confirmation.is_some());
+    let remote = command(
+        volume.state,
+        Command::SelectSource("aux".into()),
+        CommandOrigin::Ir,
+    );
+    assert!(remote.state.confirmation.is_some());
+    assert!(resolved(&remote.effects).is_none());
+}
+
+#[test]
+fn only_one_request_at_a_time_and_only_from_the_bus() {
+    let first = request(active(PlaybackStatus::Playing), "a");
+    let second = request(first.state.clone(), "b");
+    assert_eq!(second.state.confirmation.unwrap().id, "a");
+    let from_api = command(
+        active(PlaybackStatus::Playing),
+        Command::RequestConfirmation {
+            id: "c".into(),
+            name: "x".into(),
+            code: libretouch_ctrl_core::PairingCode::new("000000".into()).unwrap(),
+        },
+        CommandOrigin::Api {
+            client_id: "x".into(),
+        },
+    );
+    assert!(from_api.state.confirmation.is_none());
+}
+
+#[test]
+fn a_request_expires_only_for_its_own_id() {
+    let requested = request(active(PlaybackStatus::Playing), "e4");
+    let stale = reduce(
+        requested.state,
+        Event::ConfirmationExpired { id: "other".into() },
+        policy(),
+    );
+    assert!(stale.state.confirmation.is_some());
+    let expired = reduce(
+        stale.state,
+        Event::ConfirmationExpired { id: "e4".into() },
+        policy(),
+    );
+    assert_eq!(
+        resolved(&expired.effects),
+        Some((
+            "e4".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Expired
+        ))
+    );
+    let cancelled = command(
+        request(active(PlaybackStatus::Paused), "e5").state,
+        Command::CancelConfirmation { id: "e5".into() },
+        CommandOrigin::Bus,
+    );
+    assert!(cancelled.state.confirmation.is_none());
+    assert!(resolved(&cancelled.effects).is_none());
+}
+
+#[test]
+fn a_device_name_is_trimmed_validated_persisted_and_applied() {
+    let named = command(
+        active(PlaybackStatus::Paused),
+        Command::SetDeviceName("  Kitchen  ".into()),
+        CommandOrigin::Bus,
+    );
+    assert_eq!(named.state.device_name.as_deref(), Some("Kitchen"));
+    assert!(named.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Persist(p) if p.device_name.as_deref() == Some("Kitchen")
+    )));
+    assert!(
+        named
+            .effects
+            .contains(&Effect::ApplyDeviceName("Kitchen".into()))
+    );
+    for bad in ["", "   ", "line\nbreak"] {
+        let rejected = command(
+            named.state.clone(),
+            Command::SetDeviceName(bad.into()),
+            CommandOrigin::Bus,
+        );
+        assert_eq!(
+            rejected.state.device_name.as_deref(),
+            Some("Kitchen"),
+            "{bad:?}"
+        );
+    }
+    let long = command(
+        named.state,
+        Command::SetDeviceName("x".repeat(65)),
+        CommandOrigin::Bus,
+    );
+    assert_eq!(long.state.device_name.as_deref(), Some("Kitchen"));
 }

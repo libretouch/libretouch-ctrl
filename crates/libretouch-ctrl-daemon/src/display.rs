@@ -44,6 +44,10 @@ pub enum DisplayView {
         passkey: String,
     },
     BluetoothPairingReady,
+    Confirm {
+        name: String,
+        code: String,
+    },
     Degraded {
         subsystem: String,
         detail: String,
@@ -53,6 +57,12 @@ pub enum DisplayView {
 impl DisplayView {
     #[must_use]
     pub fn from_state(state: &DeviceState) -> Self {
+        if let Some(confirmation) = &state.confirmation {
+            return Self::Confirm {
+                name: confirmation.name.clone(),
+                code: confirmation.code.expose().into(),
+            };
+        }
         if let Some(pairing) = &state.bluetooth_pairing {
             return Self::BluetoothPairing {
                 passkey: pairing.passkey.expose().into(),
@@ -219,6 +229,14 @@ fn view_lines(view: &DisplayView) -> Vec<String> {
             format!("CODE {passkey}"),
             String::new(),
             "Confirm on phone".into(),
+        ],
+        DisplayView::Confirm { name, code } => vec![
+            "CONNECT".into(),
+            name.chars().take(16).collect(),
+            format!("CODE {code}"),
+            String::new(),
+            "AUX: allow".into(),
+            "POWER: deny".into(),
         ],
         DisplayView::BluetoothPairingReady => vec![
             "BLUETOOTH PAIR".into(),

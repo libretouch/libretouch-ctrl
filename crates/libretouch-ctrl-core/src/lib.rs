@@ -13,7 +13,8 @@ pub use effect::{BataholaCommand, Effect, PersistentState};
 pub use event::{AdapterStatus, EffectError, Event};
 pub use reducer::{Policy, Reduction, reduce};
 pub use state::{
-    AmplifierState, ApiPairingSession, BluetoothPairingSession, DegradedReason, DeviceState,
-    DisplayState, MAX_IDENTIFIER_BYTES, MAX_LABEL_BYTES, OperatingMode, OperationId, PairingCode,
-    PlaybackMirror, PlaybackStatus, PositionAnchor, Preset, Subsystem, TrackMetadata, WakeCause,
+    AmplifierState, ApiPairingSession, BluetoothPairingSession, ConfirmationOutcome,
+    ConfirmationSession, DegradedReason, DeviceState, DisplayState, MAX_DEVICE_NAME_BYTES,
+    MAX_IDENTIFIER_BYTES, MAX_LABEL_BYTES, OperatingMode, OperationId, PairingCode, PlaybackMirror,
+    PlaybackStatus, PositionAnchor, Preset, Subsystem, TrackMetadata, WakeCause,
 };

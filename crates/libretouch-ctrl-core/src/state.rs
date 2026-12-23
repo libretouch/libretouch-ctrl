@@ -199,6 +199,36 @@ pub struct BluetoothPairingSession {
     pub passkey: PairingCode,
 }
 
+/// A request waiting for the person at the device; see
+/// [`crate::Command::RequestConfirmation`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmationSession {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing, default = "default_pairing_code")]
+    pub code: PairingCode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ConfirmationOutcome {
+    Confirmed,
+    Rejected,
+    Expired,
+}
+
+impl ConfirmationOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+pub const MAX_DEVICE_NAME_BYTES: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub revision: u64,
@@ -208,6 +238,9 @@ pub struct DeviceState {
     pub amplifier_fault_asserted: bool,
     pub display: DisplayState,
     pub presets: [Option<Preset>; 6],
+    /// The user-visible name; `None` until one is set.
+    pub device_name: Option<String>,
+    pub confirmation: Option<ConfirmationSession>,
     pub pairing: Option<ApiPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
@@ -242,6 +275,8 @@ impl Default for DeviceState {
             amplifier_fault_asserted: false,
             display: DisplayState::Unknown,
             presets: std::array::from_fn(|_| None),
+            device_name: None,
+            confirmation: None,
             pairing: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,

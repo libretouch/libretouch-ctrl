@@ -26,6 +26,28 @@ pub struct Config {
     pub persistence: PersistenceConfig,
     #[serde(default)]
     pub api: ApiConfig,
+    #[serde(default)]
+    pub control: ControlConfig,
+}
+
+/// The `org.libretouch.Control1` D-Bus interface for local clients.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlConfig {
+    pub enabled: bool,
+    /// `"system"` or `"session"`; an explicit `address` wins over both.
+    pub bus: String,
+    pub address: Option<String>,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bus: "system".into(),
+            address: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -439,6 +461,7 @@ impl Config {
             idle_timeout: Duration::from_secs(self.device.idle_timeout_seconds),
             volume_step: self.device.volume_step,
             bluetooth_pairing_window: Duration::from_mins(1),
+            confirmation_window: Duration::from_mins(1),
         }
     }
 

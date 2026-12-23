@@ -70,6 +70,12 @@ reconnect_max_seconds = 30
 [persistence]
 data_dir = "/var/lib/libretouch-ctrl"
 
+[control]
+# org.libretouch.Control1 on the system bus, for local clients such as
+# libretouch-http.
+enabled = true
+bus = "system"
+
 [api]
 enabled = true
 bind = "[::]:8443"

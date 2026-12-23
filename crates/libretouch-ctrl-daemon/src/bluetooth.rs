@@ -58,6 +58,9 @@ trait Device {
     fn set_trusted(&self, trusted: bool) -> zbus::Result<()>;
 }
 
+/// The adapter's alias until a device name is set.
+const DEFAULT_ALIAS: &str = "libretouch";
+
 #[derive(Clone, Copy, Debug)]
 struct PairingWindow {
     operation: OperationId,
@@ -70,6 +73,10 @@ struct Inner {
     coordinator: Mutex<Option<CoordinatorHandle>>,
     window: Mutex<Option<PairingWindow>>,
     started: AtomicBool,
+    /// The alias the adapter should carry: the device name.
+    alias: Mutex<Option<String>>,
+    /// A confirmation is pending: the LED blinks as for pairing.
+    confirming: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -95,6 +102,8 @@ impl BluetoothManager {
                 coordinator: Mutex::new(None),
                 window: Mutex::new(None),
                 started: AtomicBool::new(false),
+                alias: Mutex::new(None),
+                confirming: AtomicBool::new(false),
             }),
         }
     }
@@ -108,6 +117,30 @@ impl BluetoothManager {
         if !self.inner.started.swap(true, Ordering::AcqRel) {
             tokio::spawn(run(self.clone()));
         }
+    }
+
+    /// Use `name` as the adapter's alias from now on.
+    pub fn set_alias(&self, name: String) {
+        *self
+            .inner
+            .alias
+            .lock()
+            .expect("Bluetooth alias lock poisoned") = Some(name);
+    }
+
+    /// Blink the LED while a confirmation is pending.
+    pub fn set_confirming(&self, confirming: bool) {
+        self.inner.confirming.store(confirming, Ordering::Release);
+    }
+
+    /// The device name, or "libretouch" until one is set.
+    fn wanted_alias(&self) -> String {
+        self.inner
+            .alias
+            .lock()
+            .expect("Bluetooth alias lock poisoned")
+            .clone()
+            .unwrap_or_else(|| DEFAULT_ALIAS.to_owned())
     }
 
     pub fn open_pairing(&self, operation: OperationId, duration: Duration) {
@@ -423,6 +456,7 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
 
     let mut leds = LedController::new(LED_ROOT);
     let mut applied_pairable = None;
+    let mut applied_alias: Option<String> = None;
     let mut applied_led = None;
     let mut keepalive = 0_u8;
     loop {
@@ -436,11 +470,19 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
             }
         }
 
+        let alias = manager.wanted_alias();
+        if applied_alias.as_ref() != Some(&alias) {
+            match adapter.set_alias(&alias).await {
+                Ok(()) => applied_alias = Some(alias),
+                Err(error) => tracing::debug!(%error, "Bluetooth alias not set yet"),
+            }
+        }
+
         let connected = connected_devices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .any();
-        let led = if pairable {
+        let led = if pairable || manager.inner.confirming.load(Ordering::Acquire) {
             LedState::Blinking
         } else if connected {
             LedState::Solid
@@ -486,7 +528,6 @@ fn is_adapter_path(path: &OwnedObjectPath) -> bool {
 }
 
 async fn set_pairing_properties(adapter: &AdapterProxy<'_>, enabled: bool) -> zbus::Result<()> {
-    adapter.set_alias("libretouch").await?;
     adapter.set_pairable(enabled).await?;
     adapter.set_discoverable(enabled).await
 }

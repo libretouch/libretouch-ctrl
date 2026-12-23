@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use crate::{
     AdapterStatus, AmplifierState, ApiPairingSession, BataholaCommand, BluetoothPairingSession,
-    Command, CommandOrigin, DegradedReason, DeviceState, Effect, Event, OperatingMode, OperationId,
-    PlaybackStatus, Subsystem, VolumeDirection, WakeCause,
+    Command, CommandOrigin, ConfirmationOutcome, ConfirmationSession, DegradedReason, DeviceState,
+    Effect, Event, OperatingMode, OperationId, PlaybackStatus, Subsystem, VolumeDirection,
+    WakeCause,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,6 +12,7 @@ pub struct Policy {
     pub idle_timeout: Duration,
     pub volume_step: f64,
     pub bluetooth_pairing_window: Duration,
+    pub confirmation_window: Duration,
 }
 
 impl Default for Policy {
@@ -19,6 +21,7 @@ impl Default for Policy {
             idle_timeout: Duration::from_mins(15),
             volume_step: 0.05,
             bluetooth_pairing_window: Duration::from_mins(1),
+            confirmation_window: Duration::from_mins(1),
         }
     }
 }
@@ -40,6 +43,19 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         }
         Event::PersistentLoaded(persistent) => {
             state.presets = persistent.presets;
+            state.device_name = persistent.device_name;
+            if let Some(name) = &state.device_name {
+                effects.push(Effect::ApplyDeviceName(name.clone()));
+            }
+        }
+        Event::ConfirmationExpired { id } => {
+            resolve_confirmation(
+                &mut state,
+                &id,
+                ConfirmationOutcome::Expired,
+                policy,
+                &mut effects,
+            );
         }
         Event::ApiPairingOpened {
             operation,
@@ -325,6 +341,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
     Reduction { state, effects }
 }
 
+#[allow(clippy::too_many_lines)] // One arm per command keeps the command policy auditable.
 fn handle_command(
     state: &mut DeviceState,
     command: Command,
@@ -332,6 +349,10 @@ fn handle_command(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
+    if answer_confirmation_for_physical_command(state, &command, origin, policy, effects) {
+        return;
+    }
+
     if dismiss_api_pairing_for_physical_command(state, &command, origin, policy, effects) {
         return;
     }
@@ -399,16 +420,12 @@ fn handle_command(
         Command::AssignPreset { slot, preset } => {
             if preset.is_valid() {
                 state.presets[usize::from(slot.get() - 1)] = Some(preset);
-                effects.push(Effect::Persist(crate::PersistentState {
-                    presets: state.presets.clone(),
-                }));
+                effects.push(persist(state));
             }
         }
         Command::ClearPreset(slot) => {
             state.presets[usize::from(slot.get() - 1)] = None;
-            effects.push(Effect::Persist(crate::PersistentState {
-                presets: state.presets.clone(),
-            }));
+            effects.push(persist(state));
         }
         Command::BeginApiPairing => {
             if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
@@ -431,7 +448,115 @@ fn handle_command(
                 arm_idle(state, policy, effects);
             }
         }
+        command @ (Command::RequestConfirmation { .. }
+        | Command::CancelConfirmation { .. }
+        | Command::SetDeviceName(_)) => handle_bus_command(state, command, origin, policy, effects),
         Command::SelectSource(_) => {}
+    }
+}
+
+/// Commands only local clients send: confirmations and the device name.
+fn handle_bus_command(
+    state: &mut DeviceState,
+    command: Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) {
+    match command {
+        Command::RequestConfirmation { id, name, code } => {
+            if state.confirmation.is_some()
+                || !matches!(origin, CommandOrigin::Bus)
+                || id.is_empty()
+                || id.len() > crate::MAX_LABEL_BYTES
+                || name.trim().is_empty()
+                || name.len() > crate::MAX_LABEL_BYTES
+            {
+                return;
+            }
+            state.confirmation = Some(ConfirmationSession {
+                id: id.clone(),
+                name,
+                code,
+            });
+            cancel_idle(state, effects);
+            effects.push(Effect::ArmConfirmationTimer {
+                id,
+                deadline: policy.confirmation_window,
+            });
+        }
+        Command::CancelConfirmation { id } => {
+            if state.confirmation.as_ref().is_some_and(|c| c.id == id) {
+                state.confirmation = None;
+                if is_idle(state) {
+                    arm_idle(state, policy, effects);
+                }
+            }
+        }
+        Command::SetDeviceName(name) => {
+            let name = name.trim().to_owned();
+            if !name.is_empty()
+                && name.len() <= crate::MAX_DEVICE_NAME_BYTES
+                && !name.chars().any(char::is_control)
+                && state.device_name.as_deref() != Some(name.as_str())
+            {
+                state.device_name = Some(name.clone());
+                effects.push(persist(state));
+                effects.push(Effect::ApplyDeviceName(name));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn persist(state: &DeviceState) -> Effect {
+    Effect::Persist(crate::PersistentState {
+        presets: state.presets.clone(),
+        device_name: state.device_name.clone(),
+    })
+}
+
+/// While a confirmation is pending, a short press of the source key on the
+/// device confirms it and the power key rejects it; neither does its usual
+/// action then. Every other key keeps working.
+fn answer_confirmation_for_physical_command(
+    state: &mut DeviceState,
+    command: &Command,
+    origin: &CommandOrigin,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    let Some(id) = state.confirmation.as_ref().map(|c| c.id.clone()) else {
+        return false;
+    };
+    let outcome = match (command, origin) {
+        (Command::SelectSource(_), CommandOrigin::Keypad) => ConfirmationOutcome::Confirmed,
+        (Command::TogglePower, CommandOrigin::Keypad | CommandOrigin::Ir) => {
+            ConfirmationOutcome::Rejected
+        }
+        _ => return false,
+    };
+    resolve_confirmation(state, &id, outcome, policy, effects);
+    true
+}
+
+fn resolve_confirmation(
+    state: &mut DeviceState,
+    id: &str,
+    outcome: ConfirmationOutcome,
+    policy: Policy,
+    effects: &mut Vec<Effect>,
+) {
+    if state.confirmation.as_ref().is_none_or(|c| c.id != id) {
+        return;
+    }
+    state.confirmation = None;
+    effects.push(Effect::ConfirmationResolved {
+        id: id.to_owned(),
+        outcome,
+    });
+    if is_idle(state) {
+        arm_idle(state, policy, effects);
     }
 }
 
@@ -485,7 +610,10 @@ fn begin_bluetooth_pairing(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
-    if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Api { .. }) {
+    if !matches!(
+        origin,
+        CommandOrigin::Keypad | CommandOrigin::Api { .. } | CommandOrigin::Bus
+    ) {
         return;
     }
     close_bluetooth_pairing(state, effects);
@@ -519,7 +647,7 @@ fn close_pairing(state: &mut DeviceState, effects: &mut Vec<Effect>) -> bool {
 
 fn wake_cause(origin: &CommandOrigin) -> WakeCause {
     match origin {
-        CommandOrigin::Api { .. } => WakeCause::Api,
+        CommandOrigin::Api { .. } | CommandOrigin::Bus => WakeCause::Api,
         CommandOrigin::Keypad | CommandOrigin::Ir => WakeCause::PowerButton,
     }
 }
@@ -602,6 +730,7 @@ fn is_idle(state: &DeviceState) -> bool {
             PlaybackStatus::Stopped | PlaybackStatus::Paused
         )
         && state.pairing.is_none()
+        && state.confirmation.is_none()
         && state.bluetooth_pairing.is_none()
         && state.bluetooth_pairing_window.is_none()
 }
@@ -644,6 +773,8 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.amplifier_fault_asserted == right.amplifier_fault_asserted
         && left.display == right.display
         && left.presets == right.presets
+        && left.device_name == right.device_name
+        && left.confirmation == right.confirmation
         && left.pairing == right.pairing
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window
