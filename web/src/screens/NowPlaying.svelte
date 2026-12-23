@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../lib/Icon.svelte';
   import { api, clock } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { notice } from '../lib/notice.svelte';
@@ -60,13 +61,13 @@
       {/if}
     </div>
     <div class="row transport">
-      <button class="icon" aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}>⏮</button>
+      <button class="icon" aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}><Icon name="previous" /></button>
       <button
         class="icon primary"
         aria-label={playing ? 'Pause' : 'Play'}
         onclick={() => notice.run(() => api.transport(playing ? 'pause' : 'play'))}
-      >{playing ? '⏸' : '▶'}</button>
-      <button class="icon" aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}>⏭</button>
+      ><Icon name={playing ? 'pause' : 'play'} /></button>
+      <button class="icon" aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
     </div>
   </section>
 
@@ -80,7 +81,7 @@
         class="icon"
         aria-label={volume?.muted ? 'Unmute' : 'Mute'}
         onclick={() => notice.run(() => api.setVolume({ muted: !volume?.muted }))}
-      >{volume?.muted ? '🔇' : '🔊'}</button>
+      ><Icon name={volume?.muted ? 'muted' : 'volume'} /></button>
       <input
         class="grow"
         type="range"

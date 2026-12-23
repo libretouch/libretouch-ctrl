@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../lib/Icon.svelte';
   import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { notice } from '../lib/notice.svelte';
@@ -30,12 +31,12 @@
             class="danger"
             aria-label="Clear preset {preset.slot}"
             onclick={() => notice.run(() => api.clearPreset(preset.slot))}
-          >✕</button>
+          ><Icon name="remove" /></button>
         {/if}
       </li>
     {/each}
   </ul>
-  <p class="muted hint">To save a preset, browse a source and tap ☆ next to an item.</p>
+  <p class="muted hint">To save a preset, browse a source and tap <Icon name="star" /> next to an item.</p>
 </section>
 
 <style>

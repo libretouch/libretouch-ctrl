@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../lib/Icon.svelte';
   import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { describe, notice } from '../lib/notice.svelte';
@@ -183,9 +184,11 @@
     {:else}
       {#if items.length === 0}
         <p class="muted">
-          {here?.writable
-            ? 'Nothing here yet. Tap ＋ next to something you find, or add an address.'
-            : 'Nothing here.'}
+          {#if here?.writable}
+            Nothing here yet. Tap <Icon name="add" /> next to something you find, or add an address.
+          {:else}
+            Nothing here.
+          {/if}
         </p>
       {/if}
       <ul class="list">
@@ -207,14 +210,14 @@
             </button>
             {#if item.id}
               {#if item.container_path !== null}
-                <button aria-label="Play {item.title}" onclick={() => play(item)}>▶</button>
+                <button aria-label="Play {item.title}" onclick={() => play(item)}><Icon name="play" /></button>
               {/if}
               {#if here?.writable && item.writable}
-                <button aria-label="Edit {item.title}" onclick={() => pick(item, 'edit')}>✎</button>
+                <button aria-label="Edit {item.title}" onclick={() => pick(item, 'edit')}><Icon name="edit" /></button>
               {:else if list && !here?.writable}
-                <button aria-label="Add {item.title} to {list.title}" onclick={() => keep(item)}>＋</button>
+                <button aria-label="Add {item.title} to {list.title}" onclick={() => keep(item)}><Icon name="add" /></button>
               {/if}
-              <button aria-label="Save {item.title} as a preset" onclick={() => pick(item, 'preset')}>☆</button>
+              <button aria-label="Save {item.title} as a preset" onclick={() => pick(item, 'preset')}><Icon name="star" /></button>
             {/if}
           </li>
           {#if picked?.item === item && picked.form === 'preset'}
