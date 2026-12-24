@@ -48,6 +48,8 @@ pub struct StateDocument {
     pub presets: [Option<Preset>; 6],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_after: Option<u32>,
     pub api_clients: Vec<ApiClientRecord>,
 }
 
@@ -57,6 +59,7 @@ impl Default for StateDocument {
             schema_version: SCHEMA_VERSION,
             presets: std::array::from_fn(|_| None),
             device_name: None,
+            standby_after: None,
             api_clients: Vec::new(),
         }
     }
@@ -109,6 +112,7 @@ impl PersistenceHandle {
                     Request::Presets(state) => {
                         candidate.presets = state.presets;
                         candidate.device_name = state.device_name;
+                        candidate.standby_after = state.standby_after;
                         dirty = true;
                     }
                     Request::Flush(reply) => replies.push(reply),
@@ -119,6 +123,7 @@ impl PersistenceHandle {
                         Request::Presets(state) => {
                             candidate.presets = state.presets;
                             candidate.device_name = state.device_name;
+                            candidate.standby_after = state.standby_after;
                             dirty = true;
                         }
                         Request::Flush(reply) => replies.push(reply),
@@ -413,6 +418,7 @@ mod tests {
                 .replace_presets(PersistentState {
                     presets: [Some(preset), None, None, None, None, None],
                     device_name: None,
+                    standby_after: Some(1800),
                 })
                 .await
                 .unwrap();

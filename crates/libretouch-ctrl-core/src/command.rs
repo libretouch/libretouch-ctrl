@@ -38,6 +38,8 @@ pub enum Command {
     },
     /// The user-visible device name, 1 to 64 bytes.
     SetDeviceName(String),
+    /// Seconds without playback before standby; zero for never.
+    SetStandbyAfter(u32),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

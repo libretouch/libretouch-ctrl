@@ -44,18 +44,16 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         Event::PersistentLoaded(persistent) => {
             state.presets = persistent.presets;
             state.device_name = persistent.device_name;
+            state.standby_after = persistent
+                .standby_after
+                .filter(|seconds| crate::is_valid_standby_after(*seconds));
+            restart_idle(&mut state, &mut effects);
             if let Some(name) = &state.device_name {
                 effects.push(Effect::ApplyDeviceName(name.clone()));
             }
         }
         Event::ConfirmationExpired { id } => {
-            resolve_confirmation(
-                &mut state,
-                &id,
-                ConfirmationOutcome::Expired,
-                policy,
-                &mut effects,
-            );
+            resolve_confirmation(&mut state, &id, ConfirmationOutcome::Expired, &mut effects);
         }
         Event::BluetoothPairingOpened { operation, passkey } => {
             state.bluetooth_pairing = Some(BluetoothPairingSession { operation, passkey });
@@ -68,18 +66,12 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 .is_some_and(|session| session.operation == operation)
             {
                 state.bluetooth_pairing = None;
-                if is_idle(&state) {
-                    arm_idle(&mut state, policy, &mut effects);
-                }
             }
         }
         Event::BluetoothPairingWindowClosed { operation } => {
             if state.bluetooth_pairing_window == Some(operation) {
                 state.bluetooth_pairing_window = None;
                 state.bluetooth_pairing = None;
-                if is_idle(&state) {
-                    arm_idle(&mut state, policy, &mut effects);
-                }
             }
         }
         Event::WifiSetupChanged { operation, view } => {
@@ -96,9 +88,6 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 .is_some_and(|session| session.operation == operation)
             {
                 state.wifi_setup = None;
-                if is_idle(&state) {
-                    arm_idle(&mut state, policy, &mut effects);
-                }
             }
         }
         Event::PlaybackObserved(mut playback) => {
@@ -118,11 +107,25 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                     state.pending_volume = None;
                 }
             }
-            let was_idle = is_idle(&state);
             state.playback = playback;
 
-            if matches!(state.operating_mode, OperatingMode::Starting) && state.playback.connected {
+            if matches!(state.operating_mode, OperatingMode::Starting)
+                && state.playback.connected
+                && !state.playback.suspended
+                && matches!(
+                    state.playback.status,
+                    PlaybackStatus::Stopped | PlaybackStatus::Paused
+                )
+            {
+                // A device that was switched on at the mains waits in standby.
+                // One that plays already, because only this daemon restarted
+                // or a phone was quicker, is left alone.
+                begin_standby(&mut state, &mut effects);
+            } else if matches!(state.operating_mode, OperatingMode::Starting)
+                && state.playback.connected
+            {
                 let operation = state.allocate_operation();
+                // Released already: only the amplifier is left to do.
                 let standby = state.playback.suspended;
                 state.operating_mode = if standby {
                     OperatingMode::EnteringStandby { operation }
@@ -134,14 +137,13 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             } else {
                 reconcile_transition(&mut state, &mut effects);
             }
-            reconcile_idle(&mut state, was_idle, policy, &mut effects);
         }
         Event::SourcePluginActivated => {
             if matches!(state.operating_mode, OperatingMode::Standby) {
                 begin_wake(&mut state, WakeCause::SourcePlugin, &mut effects);
             }
         }
-        Event::Activity => cancel_idle(&mut state, &mut effects),
+        Event::Activity => restart_idle(&mut state, &mut effects),
         Event::IdleExpired { generation } => {
             if state.idle_armed && state.idle_generation == generation && is_idle(&state) {
                 begin_standby(&mut state, &mut effects);
@@ -191,7 +193,6 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                     Err(error) => {
                         state.operating_mode = OperatingMode::Active;
                         set_degraded(&mut state, Subsystem::Batahola, error.code, error.detail);
-                        arm_idle(&mut state, policy, &mut effects);
                     }
                 }
             }
@@ -262,9 +263,6 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                                 // granting the activation.
                                 state.operating_mode = OperatingMode::Active;
                                 state.display = crate::DisplayState::Visible;
-                                if is_idle(&state) {
-                                    arm_idle(&mut state, policy, &mut effects);
-                                }
                             } else {
                                 effects
                                     .push(Effect::Batahola(BataholaCommand::Resume { operation }));
@@ -322,6 +320,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             }
         }
     }
+    reconcile_idle(&mut state, policy, &mut effects);
     if !externally_equal(&before, &state) {
         state.revision = before.revision.wrapping_add(1);
         if !effects.contains(&Effect::Render) {
@@ -339,15 +338,15 @@ fn handle_command(
     policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
-    if answer_confirmation_for_physical_command(state, &command, origin, policy, effects) {
+    if answer_confirmation_for_physical_command(state, &command, origin, effects) {
         return;
     }
 
-    if dismiss_bluetooth_pairing_for_physical_command(state, &command, origin, policy, effects) {
+    if dismiss_bluetooth_pairing_for_physical_command(state, &command, origin, effects) {
         return;
     }
 
-    if steer_wifi_setup_for_physical_command(state, &command, origin, policy, effects) {
+    if steer_wifi_setup_for_physical_command(state, &command, origin, effects) {
         return;
     }
 
@@ -435,13 +434,16 @@ fn handle_command(
         }
         command @ (Command::RequestConfirmation { .. }
         | Command::CancelConfirmation { .. }
-        | Command::SetDeviceName(_)) => handle_bus_command(state, command, origin, policy, effects),
+        | Command::SetDeviceName(_)
+        | Command::SetStandbyAfter(_)) => {
+            handle_bus_command(state, command, origin, policy, effects);
+        }
         // Nothing modal to cancel; an empty source names nothing.
         Command::CancelForeground | Command::SelectSource(_) => {}
     }
 }
 
-/// Commands only local clients send: confirmations and the device name.
+/// Commands only local clients send: confirmations and settings.
 fn handle_bus_command(
     state: &mut DeviceState,
     command: Command,
@@ -474,9 +476,6 @@ fn handle_bus_command(
         Command::CancelConfirmation { id } => {
             if state.confirmation.as_ref().is_some_and(|c| c.id == id) {
                 state.confirmation = None;
-                if is_idle(state) {
-                    arm_idle(state, policy, effects);
-                }
             }
         }
         Command::SetDeviceName(name) => {
@@ -491,6 +490,13 @@ fn handle_bus_command(
                 effects.push(Effect::ApplyDeviceName(name));
             }
         }
+        Command::SetStandbyAfter(seconds)
+            if crate::is_valid_standby_after(seconds) && state.standby_after != Some(seconds) =>
+        {
+            state.standby_after = Some(seconds);
+            effects.push(persist(state));
+            restart_idle(state, effects);
+        }
         _ => {}
     }
 }
@@ -499,6 +505,7 @@ fn persist(state: &DeviceState) -> Effect {
     Effect::Persist(crate::PersistentState {
         presets: state.presets.clone(),
         device_name: state.device_name.clone(),
+        standby_after: state.standby_after,
     })
 }
 
@@ -509,7 +516,6 @@ fn answer_confirmation_for_physical_command(
     state: &mut DeviceState,
     command: &Command,
     origin: &CommandOrigin,
-    policy: Policy,
     effects: &mut Vec<Effect>,
 ) -> bool {
     let Some(id) = state.confirmation.as_ref().map(|c| c.id.clone()) else {
@@ -522,7 +528,7 @@ fn answer_confirmation_for_physical_command(
         }
         _ => return false,
     };
-    resolve_confirmation(state, &id, outcome, policy, effects);
+    resolve_confirmation(state, &id, outcome, effects);
     true
 }
 
@@ -530,7 +536,6 @@ fn resolve_confirmation(
     state: &mut DeviceState,
     id: &str,
     outcome: ConfirmationOutcome,
-    policy: Policy,
     effects: &mut Vec<Effect>,
 ) {
     if state.confirmation.as_ref().is_none_or(|c| c.id != id) {
@@ -541,16 +546,12 @@ fn resolve_confirmation(
         id: id.to_owned(),
         outcome,
     });
-    if is_idle(state) {
-        arm_idle(state, policy, effects);
-    }
 }
 
 fn dismiss_bluetooth_pairing_for_physical_command(
     state: &mut DeviceState,
     command: &Command,
     origin: &CommandOrigin,
-    policy: Policy,
     effects: &mut Vec<Effect>,
 ) -> bool {
     if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir)
@@ -564,9 +565,6 @@ fn dismiss_bluetooth_pairing_for_physical_command(
     if matches!(command, Command::TogglePower) {
         return false;
     }
-    if is_idle(state) {
-        arm_idle(state, policy, effects);
-    }
     true
 }
 
@@ -577,7 +575,6 @@ fn steer_wifi_setup_for_physical_command(
     state: &mut DeviceState,
     command: &Command,
     origin: &CommandOrigin,
-    policy: Policy,
     effects: &mut Vec<Effect>,
 ) -> bool {
     if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
@@ -597,9 +594,6 @@ fn steer_wifi_setup_for_physical_command(
         }
         Command::TogglePower | Command::CancelForeground => {
             stop_wifi_setup(state, effects);
-            if is_idle(state) {
-                arm_idle(state, policy, effects);
-            }
             true
         }
         Command::BeginBluetoothPairing => {
@@ -750,26 +744,33 @@ fn is_idle(state: &DeviceState) -> bool {
         && state.wifi_setup.is_none()
 }
 
-fn reconcile_idle(
-    state: &mut DeviceState,
-    was_idle: bool,
-    policy: Policy,
-    effects: &mut Vec<Effect>,
-) {
-    let idle = is_idle(state);
-    if idle && (!was_idle || !state.idle_armed) {
-        arm_idle(state, policy, effects);
-    } else if !idle && state.idle_armed {
+/// Arm or cancel the idle timer to match the state. Runs after every event, so
+/// that no way of becoming idle is missed.
+fn reconcile_idle(state: &mut DeviceState, policy: Policy, effects: &mut Vec<Effect>) {
+    let timeout = state.standby_after.map_or(policy.idle_timeout, |seconds| {
+        Duration::from_secs(seconds.into())
+    });
+    let wanted = is_idle(state) && !timeout.is_zero();
+    if wanted && !state.idle_armed {
+        arm_idle(state, timeout, effects);
+    } else if !wanted && state.idle_armed {
         cancel_idle(state, effects);
     }
 }
 
-fn arm_idle(state: &mut DeviceState, policy: Policy, effects: &mut Vec<Effect>) {
+/// Start the time without playback again, if it is running.
+fn restart_idle(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    if state.idle_armed {
+        cancel_idle(state, effects);
+    }
+}
+
+fn arm_idle(state: &mut DeviceState, deadline: Duration, effects: &mut Vec<Effect>) {
     state.idle_generation = state.idle_generation.wrapping_add(1);
     state.idle_armed = true;
     effects.push(Effect::ArmIdleTimer {
         generation: state.idle_generation,
-        deadline: policy.idle_timeout,
+        deadline,
     });
 }
 
@@ -789,6 +790,7 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.display == right.display
         && left.presets == right.presets
         && left.device_name == right.device_name
+        && left.standby_after == right.standby_after
         && left.confirmation == right.confirmation
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window

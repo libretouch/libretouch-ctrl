@@ -99,6 +99,7 @@ async fn main() -> Result<()> {
         let control = config.control.clone();
         let control_coordinator = coordinator.clone();
         let receiver = confirmations.subscribe();
+        let standby_after = config.policy().idle_timeout;
         tokio::spawn(async move {
             let connection = match (&control.address, control.bus.as_str()) {
                 (Some(address), _) => {
@@ -115,6 +116,7 @@ async fn main() -> Result<()> {
                         connection,
                         control_coordinator,
                         control_bus::DeviceInfo::read(),
+                        standby_after,
                         wifi,
                         receiver,
                     )
@@ -149,6 +151,7 @@ async fn main() -> Result<()> {
                     libretouch_ctrl_core::PersistentState {
                         presets: document.presets,
                         device_name: document.device_name,
+                        standby_after: document.standby_after,
                     },
                 )))
                 .await?;

@@ -109,6 +109,12 @@ pub trait Control {
     #[zbus(property)]
     fn set_device_name(&self, name: &str) -> zbus::Result<()>;
 
+    /// Seconds without playback before standby, 60 to 86400, or 0 for never.
+    #[zbus(property)]
+    fn standby_after(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn set_standby_after(&self, seconds: u32) -> zbus::Result<()>;
+
     /// For example `"SoundTouch 20 Series III"`.
     #[zbus(property)]
     fn product(&self) -> zbus::Result<String>;

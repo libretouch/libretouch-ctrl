@@ -54,7 +54,10 @@ device automatically enters active mode.
 
 In active mode, the amplifier is on, displays are on and audio playback is
 possible. After a configurable time with no active playback, the device
-automatically enters standby mode.
+automatically enters standby mode. The time is set in the browser app or, as a
+default, with `device.idle_timeout_seconds` in the configuration file.
+
+After booting, the device is in standby, unless a source is playing already.
 
 Mode changes can also be achieved via push-buttons, IR remote, or network APIs.
 

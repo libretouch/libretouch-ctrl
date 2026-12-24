@@ -13,6 +13,8 @@ export type Mode = 'starting' | 'active' | 'standby';
 
 export interface Power {
   mode: Mode;
+  /** Seconds without playback before standby; 0 for never. */
+  standby_after_s: number;
 }
 
 export type PlaybackStatus = 'stopped' | 'playing' | 'paused' | 'buffering';

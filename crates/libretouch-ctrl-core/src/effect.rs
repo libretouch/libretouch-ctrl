@@ -23,6 +23,8 @@ pub struct PersistentState {
     pub presets: [Option<Preset>; 6],
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub standby_after: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

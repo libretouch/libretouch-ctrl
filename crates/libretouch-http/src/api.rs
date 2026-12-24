@@ -113,7 +113,10 @@ fn json_problem(rejection: &JsonRejection) -> Problem {
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/v1/device", axum::routing::patch(patch_device))
-        .route("/api/v1/power", get(get_power).put(put_power))
+        .route(
+            "/api/v1/power",
+            get(get_power).put(put_power).patch(patch_power),
+        )
         .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/playback/{action}", post(post_playback))
         .route("/api/v1/volume", get(get_volume).patch(patch_volume))
@@ -272,6 +275,22 @@ async fn put_power(
         return Err(Problem::invalid("mode must be \"active\" or \"standby\""));
     }
     state.device.set_power(&request.mode).await?;
+    get_power(State(state)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PowerPatch {
+    standby_after_s: Option<u32>,
+}
+
+async fn patch_power(
+    State(state): State<AppState>,
+    Body(patch): Body<PowerPatch>,
+) -> Result<Response, Problem> {
+    if let Some(seconds) = patch.standby_after_s {
+        state.device.set_standby_after(seconds).await?;
+    }
     get_power(State(state)).await
 }
 
@@ -836,6 +855,7 @@ pub const ROUTES: &[&str] = &[
     "PATCH /api/v1/device",
     "GET /api/v1/power",
     "PUT /api/v1/power",
+    "PATCH /api/v1/power",
     "GET /api/v1/playback",
     "POST /api/v1/playback/{action}",
     "GET /api/v1/volume",

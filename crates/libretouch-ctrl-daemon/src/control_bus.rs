@@ -5,6 +5,8 @@
 //! is subject to the same policy as the keys and the API. Properties are read
 //! from the coordinator's published state and signalled when it changes.
 
+use std::time::Duration;
+
 use libretouch_control_ipc::{PresetEntry, WifiNetwork, WifiStatus, mode, outcome};
 use libretouch_ctrl_core::{
     Command, CommandOrigin, ConfirmationOutcome, DeviceState, DisplayState, OperatingMode,
@@ -80,6 +82,8 @@ pub enum ControlError {
 struct ControlService {
     coordinator: CoordinatorHandle,
     info: DeviceInfo,
+    /// What the configuration says, while the user has set nothing.
+    default_standby_after: Duration,
     wifi: WifiHandle,
 }
 
@@ -196,6 +200,23 @@ impl ControlService {
         }
         self.command(Command::SetDeviceName(trimmed.to_owned()))
             .await
+    }
+
+    #[zbus(property)]
+    async fn standby_after(&self) -> u32 {
+        self.state().standby_after.unwrap_or_else(|| {
+            u32::try_from(self.default_standby_after.as_secs()).unwrap_or(u32::MAX)
+        })
+    }
+
+    #[zbus(property)]
+    async fn set_standby_after(&mut self, seconds: u32) -> fdo::Result<()> {
+        if !libretouch_ctrl_core::is_valid_standby_after(seconds) {
+            return Err(fdo::Error::InvalidArgs(
+                "the time must be 60 to 86400 seconds, or 0 for never".into(),
+            ));
+        }
+        self.command(Command::SetStandbyAfter(seconds)).await
     }
 
     #[zbus(property)]
@@ -354,6 +375,7 @@ pub async fn serve(
     connection: Connection,
     coordinator: CoordinatorHandle,
     info: DeviceInfo,
+    default_standby_after: Duration,
     wifi: WifiHandle,
     confirmations: broadcast::Receiver<(String, ConfirmationOutcome)>,
 ) -> zbus::Result<()> {
@@ -366,6 +388,7 @@ pub async fn serve(
             ControlService {
                 coordinator,
                 info,
+                default_standby_after,
                 wifi,
             },
         )
@@ -415,6 +438,9 @@ pub async fn serve(
         }
         if current.device_name != previous.device_name {
             let _ = service.device_name_changed(emitter).await;
+        }
+        if current.standby_after != previous.standby_after {
+            let _ = service.standby_after_changed(emitter).await;
         }
         if presets_of(&current) != presets_of(&previous) {
             let _ = service.presets_changed(emitter).await;
@@ -574,6 +600,7 @@ mod tests {
                     server,
                     for_server,
                     DeviceInfo::default(),
+                    Duration::from_mins(15),
                     WifiHandle::disabled(),
                     receiver,
                 )
@@ -599,6 +626,11 @@ mod tests {
             control.set_device_name("  Kitchen ").await.unwrap();
             assert_eq!(control.device_name().await.unwrap(), "Kitchen");
             assert!(control.set_device_name("").await.is_err());
+
+            assert_eq!(control.standby_after().await.unwrap(), 900);
+            control.set_standby_after(1800).await.unwrap();
+            assert_eq!(control.standby_after().await.unwrap(), 1800);
+            assert!(control.set_standby_after(5).await.is_err());
 
             assert_eq!(control.presets().await.unwrap().len(), 6);
             assert!(control.activate_preset(9).await.is_err());
