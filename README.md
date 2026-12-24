@@ -57,7 +57,8 @@ stations and Wi-Fi are set in the browser app. A settings menu on the display is
 Night mode dims the display between two times of the day and makes the speaker
 quieter: it lowers what full volume stands for, so the volume keeps its number
 and every setting is quieter. Both fade in and out over a time that can be set.
-The time zone comes from the browser that sets it.
+The time zone comes from the browser that sets it. After booting it is day until
+the clock was set from the network.
 
 ## Wi-Fi
 

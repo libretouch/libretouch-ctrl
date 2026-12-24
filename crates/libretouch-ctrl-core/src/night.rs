@@ -36,8 +36,8 @@ impl Default for NightMode {
             enabled: false,
             start: 22 * 60,
             end: 7 * 60,
-            fade: 5,
-            brightness: 30,
+            fade: 10,
+            brightness: 50,
             volume: 70,
             time_zone: String::new(),
         }

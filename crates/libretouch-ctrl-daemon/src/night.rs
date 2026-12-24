@@ -1,5 +1,8 @@
 //! The clock of night mode: reports how far into the night it is.
 
+use std::path::Path;
+use std::time::Duration;
+
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use libretouch_ctrl_core::{Event, NightMode};
@@ -25,13 +28,25 @@ fn second_of_day(now: Timestamp, night: &NightMode) -> u32 {
         .fold(0, |sum, part| sum * 60 + u32::from(part.unsigned_abs()))
 }
 
+/// Exists once the clock was set from the network after booting. Until then it
+/// may be far behind, because it stops while the device has no power.
+const SYNCHRONIZED: &str = "/run/systemd/timesync/synchronized";
+
+/// The level now; it is day while the time is not known.
+fn level(night: &NightMode, now: Timestamp, synchronized: bool) -> (u8, Duration) {
+    let (level, wait) = night.level_at(second_of_day(now, night));
+    (if synchronized { level } else { 0 }, wait)
+}
+
 pub fn spawn(coordinator: CoordinatorHandle) {
     tokio::spawn(async move {
         let mut states = coordinator.subscribe();
         let mut reported = None;
+        let mut synchronized = false;
         loop {
             let night = states.borrow_and_update().night.clone();
-            let (level, wait) = night.level_at(second_of_day(Timestamp::now(), &night));
+            synchronized = synchronized || Path::new(SYNCHRONIZED).exists();
+            let (level, wait) = level(&night, Timestamp::now(), synchronized);
             if reported != Some(level) {
                 if matches!((reported, level), (_, 0 | 100)) {
                     tracing::info!(level, "night mode");
@@ -53,6 +68,17 @@ pub fn spawn(coordinator: CoordinatorHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_is_day_until_the_clock_is_right() {
+        let night = NightMode {
+            enabled: true,
+            ..NightMode::default()
+        };
+        let midnight = "2026-12-24T00:00:00Z".parse().unwrap();
+        assert_eq!(level(&night, midnight, false).0, 0);
+        assert_eq!(level(&night, midnight, true).0, 100);
+    }
 
     #[test]
     fn the_time_of_day_is_that_of_the_time_zone() {
