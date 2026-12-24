@@ -104,14 +104,16 @@ impl Grey4Frame {
     /// is replicated into all three -- `0xF` becomes `0xFF`, giving a linear
     /// ramp across the sixteen levels rather than a 0..0xF0 one that would
     /// never reach white.
+    ///
+    /// The levels are reduced to `brightness` percent.
     #[must_use]
-    pub fn to_xrgb8888(&self, rows: Range<usize>) -> Vec<u8> {
+    pub fn to_xrgb8888(&self, rows: Range<usize>, brightness: u8) -> Vec<u8> {
         self.packed[rows.start * ROW_BYTES..rows.end * ROW_BYTES]
             .iter()
             // High nibble is the even x pixel; see DRM_FORMAT_R4 above.
             .flat_map(|byte| [byte >> 4, byte & 0x0F])
             .flat_map(|level| {
-                let value = level * 17; // 0x0->0x00 .. 0xF->0xFF
+                let value = dimmed(level, brightness) * 17; // 0x0->0x00 .. 0xF->0xFF
                 [value, value, value, 0]
             })
             .collect()
@@ -133,6 +135,18 @@ impl Grey4Frame {
         Ok(Self { packed })
     }
 }
+
+/// A level at `percent` of its brightness. What can be read stays visible;
+/// only the faint edges of glyphs may vanish.
+fn dimmed(level: u8, percent: u8) -> u8 {
+    let reduced = (u16::from(level) * u16::from(percent) + 50) / 100;
+    u8::try_from(reduced)
+        .unwrap_or(level)
+        .max(u8::from(level >= FAINT))
+}
+
+/// Levels below this may vanish when dimmed.
+const FAINT: u8 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
@@ -165,7 +179,9 @@ mod tests {
         // a casual look, so it is pinned here.
         let mut packed = vec![0_u8; GREY4_FRAME_BYTES];
         packed[0] = 0xF0;
-        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888(0..1);
+        let xrgb = Grey4Frame::from_wire(packed)
+            .unwrap()
+            .to_xrgb8888(0..1, 100);
         assert_eq!(&xrgb[0..4], &[0xFF, 0xFF, 0xFF, 0x00], "pixel 0 is white");
         assert_eq!(&xrgb[4..8], &[0x00, 0x00, 0x00, 0x00], "pixel 1 is black");
     }
@@ -174,9 +190,18 @@ mod tests {
     fn levels_span_the_full_range() {
         let mut packed = vec![0_u8; GREY4_FRAME_BYTES];
         packed[0] = 0x8F;
-        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888(0..1);
+        let xrgb = Grey4Frame::from_wire(packed)
+            .unwrap()
+            .to_xrgb8888(0..1, 100);
         assert_eq!(xrgb[0], 0x88, "mid level replicates, not shifts");
         assert_eq!(xrgb[4], 0xFF, "max level reaches white");
+    }
+
+    #[test]
+    fn dimming_keeps_what_can_be_read() {
+        assert!((0..16).all(|level| dimmed(level, 100) == level));
+        assert_eq!([0, 4, 9, 15].map(|level| dimmed(level, 30)), [0, 1, 3, 5]);
+        assert_eq!([0, 4, 9, 15].map(|level| dimmed(level, 1)), [0, 0, 1, 1]);
     }
 
     #[test]
@@ -192,7 +217,7 @@ mod tests {
         let two = Grey4Frame::from_wire(packed).unwrap();
         assert_eq!(two.changed_rows(Some(&black)), Some(20..96));
         assert_eq!(two.changed_rows(Some(&one)), Some(95..96));
-        let pixels = two.to_xrgb8888(20..21);
+        let pixels = two.to_xrgb8888(20..21, 100);
         assert_eq!(pixels.len(), 128 * 4);
         assert_eq!(pixels[127 * 4..], [17, 17, 17, 0]);
     }
