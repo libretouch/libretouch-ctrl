@@ -15,9 +15,10 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 drm = { workspace = true }
 gif = { workspace = true }
+rustix = { workspace = true }
 serde_bytes = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "macros", "signal", "sync", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }

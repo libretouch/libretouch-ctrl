@@ -40,6 +40,7 @@ interface `org.libretouch.Display1`.
 | Member | Type | Meaning |
 |---|---|---|
 | `Present(ay frame)` | method | Put a frame on the panel |
+| `Connect() → h` | method | A direct connection for frames, see below |
 | `Blank()` | method | Panel off, keep the claim (standby) |
 | `Release()` | method | Give up the panel; the server disables it |
 | `Width` | `u` | 128 |
@@ -50,6 +51,29 @@ interface `org.libretouch.Display1`.
 
 `Phase` races with your own calls by definition. Read it in a log, never
 branch on it.
+
+## The direct connection
+
+Over D-Bus every frame passes through the broker, and one that arrives late is
+shown late, which is visible when something moves. `Connect` returns one end of
+a pair of datagram sockets. Frames sent there skip the broker, and carry the time
+at which they are due, so they can be sent ahead. `libretouch-ctrl` uses only
+this; `Present` and `Blank` remain for tools and tests.
+
+| Bytes | Meaning |
+|---|---|
+| 0–7 | due time: `CLOCK_MONOTONIC` in nanoseconds, native byte order; 0 is now |
+| 8–6151 | the frame, as for `Present`; without it the panel goes dark |
+
+- A message for now replaces everything that is still waiting.
+- Frames must be sent in the order in which they are due, at most 32 ahead.
+- If several are due at once, only the newest is shown.
+- A message of another size ends the connection.
+- The panel stays tied to the D-Bus connection that called `Connect`. When it
+  goes, the panel is disabled.
+
+At `RUST_LOG=debug` the server logs, after each movement, how many frames it
+showed, how many it missed, and by how much the latest was late.
 
 ## Frame format
 
@@ -75,7 +99,7 @@ Both sides handle the payload as one block of bytes (`serde_bytes`). As a plain
 `Vec<u8>` it would be written and read byte by byte, which costs more than
 drawing the frame.
 
-The panel's bus is slow: a whole frame takes about 25 ms at 2 MHz. The server
+The panel's bus is slow: a whole frame takes about 25 ms at 2 MHz and 8 ms at 6 MHz. The server
 therefore compares each frame with the last one and sends only the rows from the
 first to the last difference. Clients always present whole frames and need not
 know.

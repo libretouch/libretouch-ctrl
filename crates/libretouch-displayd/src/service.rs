@@ -5,18 +5,22 @@
 //! grows a new screen. Everything about layout, fonts and what a "pairing
 //! view" looks like stays in the client, along with its tests.
 
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
+use tokio::net::UnixDatagram;
 use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
 use zbus::{connection, fdo, interface, names::UniqueName};
 
 use crate::drm::{DisplayError, Output};
 use crate::frame::{
     DISPLAY_HEIGHT, DISPLAY_WIDTH, GREY4_FRAME_BYTES, Grey4Frame, WIRE_BITS_PER_PIXEL,
 };
+use crate::link;
 use crate::phase::{Action, Machine, Phase};
 use crate::splash::{LoopState, Splash};
 
@@ -32,6 +36,8 @@ struct Inner {
     /// can be noticed. Not the well-known name: a client is identified by its
     /// connection, and that is what vanishes when it dies.
     client: Option<String>,
+    /// The task that serves the client's direct connection, if it has one.
+    link: Option<AbortHandle>,
     /// Whether the last operation on the panel failed.
     ///
     /// A panel that cannot be driven fails on *every* frame, and clients push
@@ -43,6 +49,33 @@ struct Inner {
 }
 
 impl Inner {
+    /// Make a client the owner of the panel.
+    ///
+    /// Last writer wins, matching how Batahola arbitrates audio sources. There
+    /// is one client today; if that ever stops being true this is the place to
+    /// revisit, and the log says when.
+    fn claim(&mut self, sender: &str) {
+        if self.client.as_deref() == Some(sender) {
+            return;
+        }
+        if let Some(previous) = &self.client {
+            tracing::info!(%previous, new = %sender, "panel taken over by another client");
+        } else {
+            tracing::info!(client = %sender, "client claimed the panel");
+        }
+        self.client = Some(sender.to_owned());
+    }
+
+    /// The owner has gone or given up the panel.
+    fn client_gone(&mut self) {
+        self.client = None;
+        if let Some(link) = self.link.take() {
+            link.abort();
+        }
+        let action = self.machine.client_gone();
+        self.apply(action);
+    }
+
     /// Carry out what the phase machine decided.
     fn apply(&mut self, action: Action) {
         match action {
@@ -113,20 +146,47 @@ impl Display {
         let sender = sender_of(&header)?;
 
         let mut inner = self.inner.lock().await;
-        if inner.client.as_deref() != Some(sender.as_str()) {
-            // Last writer wins, matching how Batahola arbitrates audio
-            // sources. There is one client today; if that ever stops being
-            // true this is the line to revisit, and the log says when.
-            if let Some(previous) = &inner.client {
-                tracing::info!(%previous, new = %sender, "panel taken over by another client");
-            } else {
-                tracing::info!(client = %sender, "client claimed the panel");
-            }
-            inner.client = Some(sender);
-        }
+        inner.claim(&sender);
         let action = inner.machine.present(frame);
         inner.apply(action);
         Ok(())
+    }
+
+    /// Open a direct connection for frames that are due at a given time.
+    ///
+    /// Returns the client's end of a pair of datagram sockets; `link.rs`
+    /// describes the messages. A second call replaces the first connection.
+    async fn connect(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<zbus::OwnedFd> {
+        let sender = sender_of(&header)?;
+        let failed = |error: std::io::Error| fdo::Error::Failed(error.to_string());
+        let (ours, theirs) = UnixDatagram::pair().map_err(failed)?;
+        let theirs = OwnedFd::from(theirs.into_std().map_err(failed)?);
+
+        let mut inner = self.inner.lock().await;
+        let shared = Arc::clone(&self.inner);
+        let task = tokio::spawn(async move {
+            let error = link::run(ours, |picture| {
+                let (shared, sender) = (Arc::clone(&shared), sender.clone());
+                async move {
+                    let mut inner = shared.lock().await;
+                    inner.claim(&sender);
+                    let action = match picture {
+                        Some(frame) => inner.machine.present(frame),
+                        None => inner.machine.blank(),
+                    };
+                    inner.apply(action);
+                }
+            })
+            .await;
+            tracing::warn!(client = %sender, %error, "dropping a client's connection");
+        });
+        if let Some(previous) = inner.link.replace(task.abort_handle()) {
+            previous.abort();
+        }
+        Ok(theirs.into())
     }
 
     /// Turn the panel off while keeping the claim.
@@ -136,7 +196,7 @@ impl Display {
     async fn blank(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> fdo::Result<()> {
         let sender = sender_of(&header)?;
         let mut inner = self.inner.lock().await;
-        inner.client = Some(sender);
+        inner.claim(&sender);
         let action = inner.machine.blank();
         inner.apply(action);
         Ok(())
@@ -151,9 +211,7 @@ impl Display {
             // error: it makes client shutdown paths simpler and cannot hurt.
             return Ok(());
         }
-        inner.client = None;
-        let action = inner.machine.client_gone();
-        inner.apply(action);
+        inner.client_gone();
         Ok(())
     }
 
@@ -202,6 +260,7 @@ pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duratio
         output,
         machine: Machine::new(splash_timeout, splash.is_some()),
         client: None,
+        link: None,
         failing: false,
     }));
 
@@ -365,9 +424,7 @@ async fn watch_clients(connection: zbus::Connection, inner: Arc<Mutex<Inner>>) {
         let mut guard = inner.lock().await;
         if guard.client.as_deref() == Some(name.as_str()) {
             tracing::warn!(client = %name, "client disappeared from the bus");
-            guard.client = None;
-            let action = guard.machine.client_gone();
-            guard.apply(action);
+            guard.client_gone();
         }
     }
 }
