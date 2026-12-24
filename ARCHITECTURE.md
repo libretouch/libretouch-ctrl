@@ -1,119 +1,129 @@
 # libretouch-ctrl architecture
 
-`libretouch-ctrl` is the device-policy daemon for libretouch. It turns local
-input, remote API requests, playback events, and timers into coherent device
-behaviour. It does not play audio, decode media, implement Bluetooth audio, or
-write firmware partitions itself.
+This repository holds the programs that make a libretouch device an
+appliance. `libretouch-ctrl` is the device-policy daemon: it turns buttons,
+remote requests, playback events and timers into coherent device behaviour. Two
+smaller programs own what must not live in that process: `libretouch-displayd`
+the panel, and `libretouch-http` the network.
 
-This document defines the architecture. The repository now contains the five
-MVP stages described in `MVP-DESIGN.md`; later subsystems remain planned work.
+None of them plays audio, decodes media, implements Bluetooth audio, or writes
+firmware partitions.
+
+Details are in [docs/display-server.md](docs/display-server.md),
+[docs/http-api.md](docs/http-api.md) and
+[docs/openapi.yaml](docs/openapi.yaml). [MVP-DESIGN.md](MVP-DESIGN.md) is the
+historical plan of the first version. What is not built yet is listed under
+[Planned](#planned).
 
 ## System boundary
 
-The daemon is one Rust process with several in-process adapters. Keeping policy
-in one process is deliberate: active/standby, the display, buttons, pairing,
-and updates interact heavily, while the target is a modest embedded system.
-Components that own a security boundary or an independently restartable
-service remain separate processes.
-
 ```text
- Linux input     HTTPS clients       timers       network/update helpers
-      |               |                |                    |
-      +---------------+----------------+--------------------+
-                              events
-                                |
-                     +-----------------------+
-                     | libretouch-ctrl       |
-                     |                       |
-                     | coordinator/reducer   |
-                     | + immutable snapshot  |
-                     +-----------------------+
-                         |       |       |
-                    commands   render   persisted state
-                         |       |       |
-                 Batahola D-Bus  |    /var/lib/libretouch-ctrl
-                                 |
-                              DRM/KMS
+ browser / app
+      | HTTPS
++-----------------+                              Linux input    timers
+| libretouch-http |                                   |           |
++-----------------+                                   v           v
+   |          |      org.libretouch.Control1     +---------------------+
+   |          +--------------------------------> | libretouch-ctrl     |
+   |                                             | coordinator/reducer |
+   | org.batahola.Control1                       | + state snapshot    |
+   v                                             +---------------------+
++----------+         org.batahola.Control1          |      |        |
+| Batahola | <--------------------------------------+      |        |
++----------+                                               |        |
+                          org.libretouch.Display1          |        |
++---------------------+                                    |        |
+| libretouch-displayd | <----------------------------------+        |
++---------------------+                                             v
+      | DRM/KMS                          BlueZ, wpa_supplicant, amplifier GPIO
+      v
+    panel
 ```
+
+Policy stays in one process deliberately: active/standby, the display's
+content, buttons, pairing and Wi-Fi setup interact heavily, while the target is
+a modest embedded system (128 MB of memory). Whatever owns a security boundary
+or must restart on its own is a separate process.
 
 ### Ownership
 
 | Concern | Owner | libretouch-ctrl's role |
 |---|---|---|
-| Playback, source arbitration, volume, metadata, and the audio graph | Batahola | A control plugin using `org.batahola.Control1` |
+| Playback, source arbitration, volume, bass, metadata, and the audio graph | Batahola | A client of `org.batahola.Control1` |
 | Audio samples and codec mute sequencing | PipeWire and ALSA/ASoC | Never handles PCM or bypasses the sound driver |
 | Amplifier standby and fault lines | libretouch-ctrl | Drives and monitors named GPIO lines as part of operating-mode transitions |
 | Buttons and IR decoding | Linux input subsystem | Reads `evdev` events and assigns user meaning |
 | Device operating mode and idle policy | libretouch-ctrl | Sole authority |
-| On-device UI and display ownership | libretouch-ctrl | Renders the current scene through DRM/KMS |
-| Wi-Fi authentication | `wpa_supplicant` | Starts bounded provisioning operations and observes results |
-| Address configuration | `systemd-networkd` | Observes connectivity; does not become a network manager |
-| Bluetooth audio and connected devices | Batahola Bluetooth plugin and BlueZ | Observes the source through Batahola |
-| Bluetooth pairing window, confirmation, and LED | `libretouch-ctrl` BlueZ agent | Opens on physical long press or on request over `org.libretouch.Control1`, shows the passkey, authorizes the peer, and drives indication |
-| Firmware partition writes and slot validation | Dedicated updater/installer | Checks policy, reports progress, and invokes the updater over local IPC |
-| Remote-control authentication and API | libretouch-http | Serves `org.libretouch.Control1` and confirms enrollments at the device |
+| What the display shows | libretouch-ctrl | Renders frames from the state and presents them over D-Bus |
+| The panel, DRM/KMS, and the boot animation | libretouch-displayd | A client of `org.libretouch.Display1` |
+| Wi-Fi radio, authentication, and saved networks | `wpa_supplicant` | Has it scan, join, and forget networks; runs Wi-Fi setup |
+| Addresses, and DHCP in the setup network | `systemd-networkd` | None; not a network manager |
+| Bluetooth audio and recent devices | Batahola's Bluetooth plugin and BlueZ | Sees them as sources through Batahola |
+| Bluetooth pairing window, confirmation, and LED | libretouch-ctrl, as BlueZ's agent | Opens the window, shows the passkey, authorizes the peer, drives the LED |
+| Presets, device name, time until standby | libretouch-ctrl | Applies and persists them |
+| REST API, browser app, TLS identity, enrolled clients | libretouch-http | Serves `org.libretouch.Control1`; has a person confirm enrollments at the device |
 
 Only libretouch-ctrl decides whether the appliance is active or in standby.
 Batahola's `Suspend`/`Resume` methods release and restore the audio path, but
 they do not own the appliance state.
 
-## Rust structure
-
-The project is a small Cargo workspace with two crates and one deployed binary:
+## Repository structure
 
 ```text
 crates/
   libretouch-ctrl-core/     pure domain state, events, commands, reducer
-  libretouch-ctrl-daemon/   adapters, coordinator, configuration, binary
-packaging/
-  systemd/
-  dbus/
-  sysusers/
+  libretouch-ctrl-daemon/   adapters, coordinator, configuration; the
+                            libretouch-ctrl binary
+  libretouch-control-ipc/   the D-Bus contract of org.libretouch.Control1,
+                            shared by the daemon and its clients
+  libretouch-displayd/      the display server
+  libretouch-http/          the REST API; also serves the browser app
+web/                        the browser app (Svelte, TypeScript)
+packaging/                  systemd, D-Bus, network, sysusers, tmpfiles, udev,
+                            default configuration
 ```
 
 `libretouch-ctrl-core` performs no I/O and has no Tokio dependency. Given a
 state and an event, it returns a new state plus effects to execute. This makes
-power and input semantics exhaustively testable without D-Bus, a display, or
-hardware.
+power and input semantics testable without D-Bus, a display, or hardware.
 
-The daemon follows Batahola's Rust baseline: edition 2024, no project-owned
-`unsafe`, pedantic Clippy, thin LTO, `panic = "abort"`, and structured tracing.
-It uses Tokio and zbus. Batahola is reached only over D-Bus: the daemon
-declares its own client side of `org.batahola.Control1` and decodes the
-status and activation codes and the metadata keys itself
-(`batahola_bus.rs`), with tests pinning them to Batahola's protocol, so the
-repository builds without any Batahola crate. Axum with rustls serves the
-network API. Hardware and service adapters
-sit behind narrow async traits so tests can replace each one independently.
+Common to all programs: Rust edition 2024, no project-owned `unsafe`, pedantic
+Clippy, `panic = "abort"`, structured tracing, a single-threaded Tokio runtime,
+and zbus. Release builds are optimized for size, because program code competes
+with everything else for little memory. Blocking device operations must be
+short or isolated in a bounded blocking task; no adapter may stall the
+coordinator.
 
-A single-thread Tokio runtime is the default for the AM335x. Blocking device
-operations must be short or isolated in a bounded blocking task; no adapter is
-allowed to stall the coordinator.
+The repository builds without any Batahola crate. `libretouch-ctrl-daemon`
+(`batahola_bus.rs`) and `libretouch-http` (`batahola.rs`) each declare the
+part of `org.batahola.Control1` they use, with tests pinning wire signatures,
+codes and metadata keys to Batahola's protocol. Only the bus protocol couples
+the repositories.
+
+Hardware and service adapters sit behind narrow async traits, so tests can
+replace each one independently.
 
 ## Event and effect model
 
 All sources of intent produce a typed `Event` on one bounded MPSC channel:
 
-- Linux input events, including press, release, repeat, and recognized chords;
+- commands from keys, the IR remote, and `org.libretouch.Control1`;
 - Batahola property changes and signals;
-- authenticated API commands;
-- idle and provisioning timer expirations;
-- display, network, Bluetooth, and updater results;
-- startup discovery and service loss/reconnection.
+- expired timers;
+- results of display, amplifier, Bluetooth, Wi-Fi, and persistence effects;
+- startup discovery and service loss or reconnection.
 
-One coordinator consumes these events in order. The pure reducer validates the
-event against the current state and returns zero or more typed `Effect`s, such
-as `Batahola::Pause`, `Batahola::Suspend`, `Display::Show(scene)`, or
-`Wifi::StartWps`. Effect tasks report completion or failure as new events.
-Every long-running effect has an operation id, deadline, and cancellation
-rule, so a stale WPS or update result cannot overwrite newer state.
+One coordinator consumes these events in order. The pure reducer checks the
+event against the current state and returns typed `Effect`s, such as
+`Batahola(Suspend)`, `SetAmplifierStandby`, `StartWifiSetup` or `Render`.
+Effect tasks report completion or failure as new events. Every long-running
+effect carries an operation or generation id, so a stale result cannot
+overwrite newer state.
 
-The coordinator publishes a read-only state snapshot through a Tokio `watch`
-channel. The display and API serialize this snapshot; they do not reconstruct
-state independently from D-Bus signals. API mutations enter the same event
-channel as physical buttons, so all control paths have identical semantics.
-Backpressure is explicit: transport button repeats may be coalesced, but power,
-update, authentication, and error events may never be silently dropped.
+The coordinator publishes a read-only snapshot of the state through a Tokio
+`watch` channel. The display and the D-Bus interface read this snapshot; they
+do not reconstruct state from other signals. Requests over D-Bus enter the same
+channel as physical buttons, so all control paths have the same semantics.
 
 No mutex is held across an external `.await`.
 
@@ -123,341 +133,240 @@ The state is several orthogonal machines, not one large enum.
 
 ### Operating mode
 
-`Active -> EnteringStandby -> Standby -> LeavingStandby -> Active`
+`Starting -> EnteringStandby -> Standby -> LeavingStandby -> Active -> EnteringStandby`
 
-- Entering standby pauses playback only when it is playing, records that the
-  pause was caused by standby, calls Batahola `Suspend`, relinquishes or blanks
-  the display, and then permits platform-specific low-power handling.
-- Leaving standby due to the power button calls Batahola `Resume` only when
-  standby suspended a resumable source.
-- A Batahola `SourceActivated` signal with `PluginInitiated` wakes the hardware
-  but does not call `Play` or `Resume`: the source is already starting. This
-  relies on Batahola atomically leaving its suspended state when it grants that
-  activation.
-- Explicit source selection while Batahola is suspended already reacquires its
-  audio path; libretouch-ctrl wakes the rest of the device in response to the
-  activation signal.
-- The idle timer runs only while no source is playing or buffering and no
-  foreground operation inhibits standby. Activity resets the deadline; it is
-  not represented by a chain of independent sleep tasks.
-- Failures enter a safe, diagnosable state. Failure to suspend audio leaves the
-  appliance active; it must not claim standby while the sink is still held.
+- **Starting** ends with Batahola's first snapshot. The device then enters
+  standby, unless a source is playing already, because only this daemon
+  restarted or a phone was quicker: then it becomes active.
+- **Entering standby** calls Batahola's `Suspend`, which fades the source out,
+  pauses it and replies once it is silent. Only then does the amplifier go to
+  standby. The display is blanked.
+- **Leaving standby** on a key press or request switches the amplifier on, then
+  calls `Resume`, which restores the source that was active.
+- **Being woken by a source** (`SourceActivated` with cause `PluginInitiated`)
+  switches the amplifier on and calls neither `Play` nor `Resume`: the source
+  is playing already, and `Resume` could restore the old source over it. For
+  the same reason this wake is complete once the amplifier is on, without
+  waiting for Batahola to report the path as unsuspended.
+- **Failures** leave a safe state. If audio cannot be suspended, the device
+  stays active; it must not claim standby while the sink is still held.
+- **Stopping the daemon** goes through standby too, so the amplifier is never
+  switched off over audio that still plays. The service is ordered after
+  Batahola for this, and therefore stops before it.
 
-The first implementation may stop at audio/display standby. Kernel suspend is
-a later platform effect and is enabled per device only after wake sources have
-been verified on hardware.
+### Idle timer
+
+The timer runs while the device is active, no source is playing or buffering,
+and no foreground session is open. When it expires, the device enters standby.
+After every event the reducer matches the timer to the state, in one place, so
+no way of becoming idle can be missed. A key press starts the time again.
+
+The time is a user setting (`StandbyAfter`: 1 minute to 24 hours, or never).
+While none is set, `device.idle_timeout_seconds` in the configuration applies.
 
 ### Playback mirror
 
-Playback status, active source, volume, mute, metadata, and position are a
-cache of Batahola `Control1`, not competing authoritative state. On D-Bus
-reconnection the adapter obtains a complete snapshot before accepting deltas.
-Position is interpolated from the most recent position signal and monotonic
+Playback status, active source, volume, mute, metadata and position are a
+cache of Batahola's `Control1`, not competing authoritative state. On
+reconnection the adapter obtains a complete snapshot before accepting changes.
+Position is interpolated from the last position signal and a monotonic
 timestamp while playing.
 
-### Foreground interaction
+### Foreground sessions
 
-Normal playback UI, settings, Wi-Fi provisioning, Bluetooth pairing, and
-firmware update are foreground sessions. At most one owns the display and
-special key handling. Each session declares whether it inhibits standby and
-what cancels it. Playback state remains independent, so opening settings does
-not invent a new playback or power state.
+Three sessions take over the display and give keys another meaning. While one
+is open, the idle timer does not run. If several are open, the first in this
+list is shown:
 
-### Connectivity and update state
+| Session | Keys |
+|---|---|
+| Confirming a client's enrollment | Aux allows, power denies |
+| Wi-Fi setup | Aux switches between the two ways, power ends it |
+| Bluetooth pairing | any key ends it; power also does its usual action |
 
-Wi-Fi, Bluetooth, and firmware updates each have their own bounded state
-machine. They expose progress to the shared snapshot but cannot directly
-change operating mode; they emit a request that the coordinator may accept.
-An installation inhibits standby and ordinary shutdown once the privileged
-updater reports that a destructive phase has begun.
+All of them time out. Playback state is independent of them.
 
 ## Batahola integration
 
-libretouch-ctrl is a control-only Batahola plugin and a client of
-`org.batahola.Control1`. It runs as its own systemd service because its device
-permissions, persistent state, and lifecycle differ from source plugins. It
-does not export `org.batahola.Source1` and has no PipeWire node.
+libretouch-ctrl is an unregistered client of `org.batahola.Control1` in the
+`batahola-control` group. It exports no source and has no PipeWire node. It
+uses transport, volume and mute; source listing and activation;
+`ActivateSourceItem` for presets; `Suspend` and `Resume`; and the property and
+`SourceActivated` signals.
 
-The current Batahola protocol already provides the core paths needed here:
+Either daemon may start, stop, or crash in any order. The adapter reconnects
+with bounded backoff and resynchronizes completely.
 
-- play, pause, stop, next, previous, volume, and mute;
-- source listing and explicit source activation;
-- `ActivateSourceItem` for presets;
-- metadata and playback property notifications;
-- `Suspend` and `Resume` for releasing the audio path;
-- `SourceActivated(source, cause)` to distinguish user selection from a
-  plugin-initiated wake;
-- browse and search for selecting preset content.
+Browsing, searching, editing lists, seeking and bass are used by libretouch-http
+directly and do not pass through libretouch-ctrl.
 
-Several documented Batahola additions are dependencies for later features:
-
-1. a control-only SDK registration path, so the plugin can register for
-   diagnostics without pretending to be a source;
-2. generic source actions for thumbs up/down;
-3. opaque plugin events for connection notices and errors;
-4. a driven position signal for progress display.
-
-There is also one current standby correctness gap: plugin-initiated activation
-is granted while suspended, but Batahola does not yet clear its `Suspended`
-flag. That transition must atomically discard the old resume target, clear
-`Suspended`, and activate the requesting source before automatic wake can be
-implemented. Calling `Resume` from libretouch-ctrl is not a valid workaround:
-it can restore the old source over the newly activated one and changes the
-activation cause to `UserSelected`.
-
-Until control-only registration exists, the daemon can operate as an
-unregistered `Control1` client in the `batahola-control` group. Registration is
-diagnostic, not a prerequisite for receiving broadcast state changes. The
-Bluetooth plugin does not register a BlueZ agent. Pairing confirmation is an
-appliance-policy and display concern, so libretouch-ctrl is the one agent; the
-plugin remains a watcher of connected audio devices.
-
-The bundled Batahola HTTP-control plugin is not enabled on a libretouch image;
-libretouch-ctrl is the appliance API and having two network control planes
-would produce inconsistent authorization and device policy.
+Batahola ships its own `control-http` plugin for development. It has no
+authentication and is not installed on devices.
 
 ## Input handling
 
-Input devices are discovered by stable udev properties and capabilities, not
-by `/dev/input/eventN`. Kernel key codes are normalized into domain actions.
-The mapping is configurable per supported device, with the device-tree mapping
-as the default.
+Input devices are found by name and capabilities, not by `/dev/input/eventN`.
+Key codes are mapped to domain actions; the mapping, chords and long presses
+are configurable.
 
-Chord, long-press, and repeat recognition lives in one input interpreter:
+One interpreter recognizes chords, long presses and repeats:
 
-- a chord suppresses its component short presses once recognized;
-- power and preset long-press are edge-triggered and never repeat;
-- volume may repeat with a bounded rate;
-- IR and keypad input produce the same domain action and therefore the same
-  result;
+- a chord suppresses the short presses of its keys once recognized;
+- only the volume keys repeat while held;
+- IR and keypad input produce the same action. What needs presence at the
+  device, such as confirming a client or opening Wi-Fi setup, is accepted from
+  the keypad only;
 - unsupported keys are logged at debug level and otherwise ignored.
+
+By default, a long press of Aux opens the Bluetooth pairing window, and Aux and
+volume down together open Wi-Fi setup. Thumbs up and down are recognized but
+do nothing until Batahola has a command for rating.
 
 ## Display
 
-The display adapter is the sole long-lived DRM/KMS owner. The boot-splash
-service must stop and release the DRM device before libretouch-ctrl starts
-rendering. Rendering consumes immutable view models derived from the shared
-snapshot; views never call Batahola or mutate policy directly.
+`libretouch-displayd` is the only process that opens the DRM device. It starts
+early, plays the boot animation, and hands the panel to the first client. It
+knows about pixels, not about screens: libretouch-ctrl renders each view from
+the state snapshot into a frame and presents it. Views never call Batahola or
+change policy.
 
-Display support is capability-based. A headless device uses a no-op adapter,
-and UI flows that require user-visible data choose an alternative: Bluetooth
-uses confirmation without a PIN where supported, and Wi-Fi provisioning uses
-PBC unless a secure PIN can actually be presented.
+A device without a panel runs the same image: the server exits, and presenting
+fails quietly. No command depends on the display, except that Wi-Fi setup at
+the device needs one to show its codes.
 
 ## Amplifier control
 
-The amplifier adapter requests the named `amp_enable` line, and optionally
-monitors `ampfault`, through the kernel GPIO character-device ABI v2 and safe
-Rust bindings. It must never use the deprecated
-`/sys/class/gpio` interface or identify a line by a global GPIO number. Line
-polarity is device configuration. libretouch-ctrl only places the amplifier in
-or out of standby as part of the operating-mode transition; all audio-path
-sequencing remains entirely the responsibility of the audio driver.
+The adapter requests the named `amp_enable` line, and optionally monitors
+`ampfault`, through the kernel's GPIO character-device ABI v2. It never uses
+`/sys/class/gpio` or global GPIO numbers. Line polarity is configuration.
+libretouch-ctrl only places the amplifier in or out of standby as part of an
+operating-mode transition; sequencing within the audio path belongs to the
+audio driver.
 
-## Wi-Fi and Bluetooth
+## Wi-Fi
 
-The Wi-Fi adapter uses `wpa_supplicant`'s control API for scan, association,
-and WPS. `systemd-networkd` remains responsible for addresses and routes. AP
-provisioning is performed by a small root-owned network helper over a private
-Unix socket because changing interface mode, addresses, DHCP service, and
-firewall state is privileged. Its protocol exposes complete operations such
-as `StartProvisioningAp` and `StopProvisioningAp`, not arbitrary commands or
-file writes.
+`libretouch-wifi.service` runs `wpa_supplicant` for as long as `wlan0` exists.
+libretouch-ctrl talks to its control socket; `wpa_supplicant` stores the
+networks under `/var/lib/libretouch-wifi/`. `systemd-networkd` assigns the
+addresses. Unencrypted, WPA2 and WPA3 networks are supported. WPS is not.
 
-Provisioning credentials must be unique per device or freshly generated for a
-session. A shared hard-coded AP password is not an acceptable secret. All
-provisioning modes time out and restore the previous client configuration
-after failure or cancellation.
+There are three ways to join a network:
 
-libretouch-ctrl registers one `DisplayYesNo` agent directly with BlueZ. It
-shows the six-digit passkey through the normal serialized display state,
-authorizes the paired peer, and marks it trusted when BlueZ requests the
-first service connection. Registration retries across controller and
-bluetoothd startup races. The adapter is otherwise neither discoverable nor
-pairable: a long press of the physical Aux/Bluetooth key or an authenticated
-`POST /api/v1/bluetooth/pairing` request opens both properties for exactly 60
-seconds on display and headless products. Bluetooth-function
-LEDs blink during the window, remain solid while any device is connected, and
-are off otherwise. The Batahola Bluetooth plugin registers no agent;
-it keeps transport knowledge by watching connected devices and mapping their
-PipeWire nodes into sources.
+- **Wi-Fi Easy Connect (DPP):** the display shows a QR code, and a phone that
+  is on the network passes its access on. No password is typed.
+- **Setup network:** the device opens the network `libretouch-setup` on
+  `setup0`, with a password generated for the session, and shows both as a QR
+  code. It leads nowhere but to the device's own browser app, where the network
+  is chosen.
+- **Browser app or API,** when the device can be reached already, for example
+  over Ethernet.
+
+The first two are opened at the device and close after ten minutes
+(`wifi.setup_seconds`).
+
+## Bluetooth pairing
+
+libretouch-ctrl registers the only BlueZ agent (`DisplayYesNo`). It shows the
+six-digit passkey, authorizes the peer and marks it as trusted. Registration
+retries across controller and bluetoothd restarts.
+
+The adapter is otherwise neither discoverable nor pairable. A long press of
+Aux, or an enrolled client, opens a window of 60 seconds. The Bluetooth LED
+blinks during the window, is lit while a device is connected, and is off
+otherwise.
+
+Batahola's Bluetooth plugin registers no agent. It watches devices, maps their
+PipeWire nodes to sources, and connects to recent devices when one is chosen.
 
 ## Presets and settings
 
 A preset contains a Batahola source id, an opaque item id returned by that
-source, and cached presentation metadata. Selection calls
+source, and cached presentation metadata. Selecting it calls
 `ActivateSourceItem`; libretouch-ctrl never parses the item id. If the source
-is absent, the assignment is retained and reported as unavailable rather than
-deleted.
+is absent, the preset is kept and reported as unavailable.
 
-Factory/deployment configuration is strict TOML under
-`/etc/libretouch-ctrl/`. Mutable owner settings, presets, API clients, and the
-device TLS identity live under `/var/lib/libretouch-ctrl/`; transient state
-lives under `/run/libretouch-ctrl/`. Persistent documents are versioned and
-written with temporary-file, `fsync`, atomic-rename, and directory-`fsync`
-semantics. Runtime playback state and timers are never persisted.
+Every setting is kept by the process that applies it:
 
-The final writable location is a platform integration requirement: the NAND
-image must provide durable writable storage before settings or credentials can
-be claimed to survive an update or power loss.
+| Where | What |
+|---|---|
+| `/etc/libretouch-ctrl/`, `/etc/libretouch-http/` | Deployment configuration, strict TOML |
+| `/var/lib/libretouch-ctrl/` | Presets, device name, time until standby |
+| `/var/lib/libretouch-http/` | TLS identity, enrolled clients |
+| `/var/lib/libretouch-wifi/` | Saved networks |
+| Batahola's state directory | Volume, bass, radio stations |
 
-## Network API and security
+libretouch-ctrl's state document is versioned and written with a temporary
+file, `fsync`, atomic rename and directory `fsync`. Operating mode, playback
+state and timers are never persisted.
 
-The public interface is versioned HTTPS JSON under `/api/v1`. The MVP uses
-bounded polling of complete state snapshots. A later WebSocket event stream
-may carry state revisions once a real client requires it; such clients first
-fetch a complete snapshot, apply ordered revisions, and refetch if they miss
-one. Mutation responses identify the accepted state revision, and naturally
-repeatable operations are idempotent.
+## Network interfaces
 
-TLS uses a per-device key generated on first boot. A self-signed certificate
-provides device identity only when a client pins it, so pairing transfers and
-pins that identity. Authentication is required by default using independently
-revocable client credentials. An explicit trusted-LAN mode may disable request
-authentication, but never TLS. Provisioning and client enrollment are
-available only during a short window opened by physical input; possession of
-network access alone cannot enroll an administrator.
+Each network interface is a small process that only translates between its
+protocol and the D-Bus interfaces of the two daemons:
 
-The server has request-size, connection-count, and rate limits suitable for
-the target. Secrets are never logged, and API errors expose stable codes while
-detailed causes stay in the journal.
+- The network-facing code (TLS, authentication, parsing) stays out of the
+  process that drives GPIO lines and the amplifier, so a fault there cannot
+  take down buttons or amplifier sequencing.
+- Each interface is optional, and restarts and updates on its own.
+- Interfaces keep only their own credentials. Settings stay with the daemons,
+  so every interface sees the same state.
 
-## Proposal: network interfaces as separate adapters
+`libretouch-http` is the first one. It serves a versioned REST API under
+`/api/v1`, an event stream, and the browser app, which uses the same API as any
+other client. Only HTTPS is served, with a key generated on the device; its
+self-signed certificate identifies the device to a client that pins it.
 
-*Status: libretouch-http is implemented (`docs/http-api.md`); libretouch-mqtt
-is planned.*
-
-Today the HTTPS API lives inside libretouch-ctrl, and Batahola ships its own
-unauthenticated `control-http` plugin for development. Two more network
-interfaces are wanted: a browser UI, so the device can be configured without
-an app, and MQTT for Home Assistant. Rather than growing libretouch-ctrl, each
-network interface becomes its own small process that only translates between
-its protocol and the daemons' D-Bus interfaces:
-
-| Process | Owns | Talks to |
-|---|---|---|
-| Batahola | Playback, sources, volume, and audio settings such as bass | Its `org.batahola.Control1` interface |
-| libretouch-ctrl | Hardware, operating mode, display, buttons, pairing window, presets and device settings | A new D-Bus interface of its own, alongside today's API |
-| libretouch-http | HTTPS JSON API, browser UI, TLS identity, client enrollment | Batahola and libretouch-ctrl over D-Bus |
-| libretouch-mqtt | Home Assistant discovery and state over MQTT, with broker credentials | Batahola and libretouch-ctrl over D-Bus |
-
-Why separate processes:
-
-- The network-facing code (TLS, authentication, parsing) leaves the process
-  that drives GPIO lines and the amplifier, so a fault there cannot take down
-  button handling or amplifier sequencing.
-- Each interface is optional: a device without MQTT simply does not run it,
-  with no feature switches inside one daemon.
-- Settings stay with the daemon that applies them, which also persists them.
-  The adapters keep only their own credentials, so every interface sees the
-  same state.
-- Each adapter restarts and updates on its own.
-
-What it costs, and how it is met:
-
-- libretouch-ctrl needs a D-Bus interface for what is now reachable only
-  through its HTTP API: operating mode, pairing window, presets, display and
-  device settings, with change signals.
-- Client enrollment stays tied to physical presence. The button window belongs
-  to libretouch-ctrl, so libretouch-http asks it over D-Bus to open an
-  enrollment window and learns when the user confirms; possession of network
-  access alone still cannot enroll a client.
-- Two more small processes. Their memory use must be measured on the 128 MB
-  devices before this is final.
-- The D-Bus proxies and data types the adapters share go into one small crate
-  instead of being written twice.
-
-Migration: libretouch-http takes over the existing `/api/v1` routes, TLS
-identity and stored client credentials unchanged, so enrolled clients keep
-working; libretouch-ctrl then drops its HTTP server. Batahola's `control-http`
-plugin stays a development tool and is not installed on devices.
-
-## Firmware updates
-
-The network-facing daemon never opens MTD devices and never accepts an
-arbitrary executable or shell command. It downloads or receives a candidate,
-verifies release metadata and policy, obtains explicit user consent where
-required, then passes an already identified artifact to the dedicated updater
-through authenticated local IPC. The updater independently revalidates every
-safety property before writing.
-
-Progress and the point after which cancellation is unsafe are explicit IPC
-events. A daemon crash must not interrupt or roll back a write already owned by
-the updater. Exact update metadata, signature, rollback, and reboot policy are
-still to be defined with the image/update design.
+Network access alone never enrolls a client: a person confirms each one at the
+device after comparing a code. Every client has its own revocable credential,
+of which only a hash is stored.
 
 ## Process security and lifecycle
 
-libretouch-ctrl runs as a dedicated unprivileged user in the
-`batahola-control`, `input`, `video`, and only the other narrowly required
-groups. It receives no ambient capabilities. Privileged networking and update
-work is delegated to narrow local services.
+Every program runs with a read-only view of the system, a restricted set of
+system calls and no more privileges than its task needs:
 
-The systemd unit uses `Restart=on-failure`, `NoNewPrivileges=true`, a strict
-read-only filesystem view, private temporary storage, an explicit writable
-state directory, a closed capability bounding set, and a syscall filter.
-D-Bus policy permits only the required Batahola control calls. Device access
-is granted by udev/group policy rather than running the HTTPS server as root.
+| Program | Runs as | Access |
+|---|---|---|
+| libretouch-ctrl | its own user, no capabilities | groups for Batahola's control interface, input, GPIO, display, LEDs and `wpa_supplicant` |
+| libretouch-http | its own user, no capabilities, no devices | groups for the two control interfaces; port 443 comes from a systemd socket |
+| libretouch-displayd | root | the DRM device |
 
-Startup is resilient to ordering: the daemon can show a local degraded state
-while Batahola or networking is absent and reconnects with bounded backoff.
-It reports systemd readiness only after configuration and persistent state are
-valid and the coordinator is accepting events; optional adapters may still be
-degraded.
+D-Bus policy limits each interface to its group.
+
+Startup does not depend on order. libretouch-ctrl reports readiness once its
+configuration is valid and the coordinator accepts events; adapters may still
+be degraded and reconnect with bounded backoff.
 
 ## Failure rules
 
-- Losing Batahola disables playback commands but not settings, display, or
-  recovery operations; reconnection performs a full resynchronization.
+- Losing Batahola disables playback, but not the display, settings or pairing.
 - Losing the display makes the device headless; it does not restart the policy
   core.
-- An invalid persistent document is quarantined and reported. It is not
-  silently replaced unless a documented recovery default is safe.
-- A crashed adapter task is supervised with bounded restart. Repeated failure
-  becomes visible degraded state rather than a tight restart loop.
-- External calls have deadlines. Timeout means unknown completion and causes
-  reconciliation, not blind repetition of a potentially destructive command.
+- A state document that cannot be read is reported and left as it is. Changes
+  are then not saved, rather than overwriting it.
+- Repeated failure becomes a visible degraded state, not a tight restart loop.
+- External calls have deadlines. A timeout means that the result is unknown,
+  and leads to reconciliation rather than blind repetition.
 
-## Minimum viable product
+## Testing
 
-Implement the first useful vertical path before the settings, provisioning,
-pairing, and update subsystems. The recommended order is:
+The core is tested with transition tests. Adapters have tests against in-memory
+fakes, and the D-Bus interface against a private bus. A test keeps
+`docs/openapi.yaml` and the routes of libretouch-http in step.
 
-1. **Core and process shell.** Create the two crates, strict configuration,
-   tracing, systemd unit, coordinator, pure reducer, fake adapters, and tests
-   for operating-mode and button semantics. No hardware I/O belongs in this
-   step.
-2. **Batahola control link.** Connect with the typed zbus proxy, build the full
-   playback snapshot, handle reconnection, and implement play/pause,
-   next/previous, source selection, volume, suspend, and resume. Exercise it
-   against Batahola's null audio backend first.
-3. **Physical control and power.** Add evdev discovery and key interpretation,
-   then the GPIO v2 amplifier adapter. Deliver one hardware-tested slice:
-   power, play/pause, and volume buttons; plugin-initiated wake; idle standby;
-   and correct amplifier shutdown/startup. This is the first headless MVP.
-4. **Basic display.** Take DRM ownership after the boot splash and render only
-   operating mode, volume, active source, track metadata, and degraded/error
-   state. Menus and animations wait.
-5. **Presets and minimal remote control.** Add atomic persistent storage, six
-   preset assignments using `ActivateSourceItem`, and a small authenticated
-   `/api/v1` surface for snapshot, transport, volume, power, and presets. Add
-   the WebSocket revision stream only when a real client needs live updates.
+Host tests and a cross-build prove nothing about the panel, wake sources,
+amplifier shutdown, radio, or power loss. Those need a test on a device.
 
-At the end of step 5 the daemon is a product MVP: local and remote controls use
-one policy path, standby releases the audio hardware, the display reflects the
-authoritative state, and presets survive restart. Wi-Fi WPS/AP provisioning,
-the on-device settings menu, Bluetooth pairing actions/events, richer catalogue
-browsing, firmware updates, and kernel suspend are deliberately post-MVP.
+## Planned
 
-## Test and delivery boundaries
-
-The pure core is tested with table-driven transition tests, fake monotonic
-time, and generated event sequences that check invariants such as “standby
-implies Batahola suspended” and “only one foreground session owns input.” Each
-adapter has contract tests against an in-memory fake; D-Bus tests use a private
-bus. HTTP tests exercise the same command path as input tests.
-
-Target integration follows the MVP order above, with a device test at every
-new hardware boundary. Host tests and a successful cross-build do not confirm
-DRM ownership, wake sources, amplifier shutdown, Wi-Fi mode changes, or
-power-loss durability; those require explicit device tests.
+- **libretouch-mqtt:** Home Assistant discovery and state over MQTT, as a
+  second network interface next to libretouch-http.
+- **A settings menu** on devices with a display.
+- **Firmware updates.** The network-facing process will never open flash
+  devices or accept a command to run. It passes an identified artifact to a
+  dedicated updater, which validates everything again before writing. An
+  update inhibits standby, and a daemon crash must not interrupt a write.
+  Metadata, signatures, rollback and reboot policy are still to be defined.
+- **Kernel suspend** in standby, enabled per device once its wake sources have
+  been verified.
+- **Rating** with the thumbs keys, once Batahola has a command for it.

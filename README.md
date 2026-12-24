@@ -1,37 +1,23 @@
 # libretouch-ctrl
 
-This is the control daemon for libretouch devices. It is responsible for the
-complete device management.
+The programs that make a libretouch device an appliance:
 
-The intended process boundaries, state model, and implementation structure are
-defined in [ARCHITECTURE.md](ARCHITECTURE.md).
+| Program | Task |
+|---|---|
+| `libretouch-ctrl` | Device control: buttons, IR remote, standby, amplifier, presets, Bluetooth pairing, Wi-Fi, and what the display shows |
+| `libretouch-displayd` | Owns the display and plays the boot animation |
+| `libretouch-http` | REST API and browser app over HTTPS |
 
-MVP Stages 1 through 5 are implemented: the workspace contains the pure policy
-reducer, bounded coordinator, strict configuration loader, service packaging,
-a typed, reconnecting Batahola `Control1` adapter, identity-and-capability-based
-evdev input handling, GPIO character-device ABI v2 amplifier control, and a
-pure now-playing renderer backed by a reconnecting safe Rust DRM/KMS adapter,
-atomic versioned preset/client persistence, stable per-device TLS identity,
-physical-window client pairing, offline client provisioning, and an
-authenticated HTTPS JSON API. The
-input, GPIO, and DRM adapters still require target hardware validation; the
-build host has no relevant device nodes, so connector selection, splash
-handoff, modesetting, legibility, and physical blanking have not been proven on
-a libretouch device. Optional adapters intentionally disabled in configuration
-are omitted from health state; only failures of enabled adapters are degraded.
+Playback is the task of [Batahola](https://github.com/libretouch/batahola),
+which these programs reach over D-Bus only. The repository builds on its own.
 
-libretouch-ctrl talks to Batahola only over D-Bus and builds on its own: the
-client side of Batahola's `Control1` interface, including the status and
-activation codes and the metadata keys, is declared in
-`crates/libretouch-ctrl-daemon/src/batahola_bus.rs`, with tests pinning it to
-Batahola's protocol.
-
-A `PluginInitiated` wake stays a distinct path and deliberately does not call
-`Resume`, which could restore the old source over the newly activated one. It
-also completes on the amplifier alone rather than on Batahola reporting the
-path unsuspended: the source is playing by the time the activation is
-announced, so waiting for that report only risks a device stuck mid-wake —
-one that ignores the power button and never re-arms its idle timer.
+- [ARCHITECTURE.md](ARCHITECTURE.md): process boundaries, state model, and
+  structure
+- [docs/display-server.md](docs/display-server.md): the display server
+- [docs/http-api.md](docs/http-api.md) and
+  [docs/openapi.yaml](docs/openapi.yaml): the REST API
+- [MVP-DESIGN.md](MVP-DESIGN.md): the plan of the first version, kept for
+  reference
 
 Host validation can be run without network access once dependencies are
 cached:
@@ -42,6 +28,8 @@ cargo test --workspace --offline
 cargo clippy --workspace --all-targets --offline -- -D warnings
 ```
 
+The browser app is in `web/`: `npm ci`, then `npm run check`, `npm test` and
+`npm run build`.
 
 ## State Management
 
@@ -63,19 +51,23 @@ Mode changes can also be achieved via push-buttons, IR remote, or network APIs.
 
 ## Settings
 
-Devices with a display provide a settings menu that uses the display to show
-and change important configuration options.
+The device name, the time until standby, bass, presets, radio stations and
+Wi-Fi are set in the browser app. A settings menu on the display is planned.
 
-## Wifi
+## Wi-Fi
 
-On press of a specific key combination, the device enables WPS mode. Devices
-with a display will use a PIN which is shown on the display. Devices without
-a display will use PBC.
+Pressing Aux and volume down together opens Wi-Fi setup on devices with a
+display. It offers two ways, and Aux switches between them:
 
-On press of a different key combination, the device will create a temporary
-Access Point and present a configuration web interface there that allows users
-to select an SSID from scan results and enter a WPA passphrase. Provisioning
-credentials are generated per device or per session and the mode times out.
+- **Wi-Fi Easy Connect:** scan the QR code with a phone that is on the network.
+  The phone passes its access on.
+- **Setup network:** the device opens a network of its own, with a password
+  generated for the session. Scan the QR code to join it, then choose the
+  network in the browser app.
+
+The power key ends the setup; it also ends by itself after ten minutes. A
+device that can be reached already, for example over Ethernet, can join a
+network from the browser app.
 
 ## Bluetooth
 
@@ -101,10 +93,8 @@ the preset data.
 
 ## Display
 
-When not showing any special menu, the display will show information about the
-currently playing track, provided by batahola. The control daemon uses
-Batahola's control interface; control-only plugin registration is not required
-by the current protocol.
+The display shows the current track, or the codes and instructions for
+pairing, Wi-Fi setup and connecting a browser. In standby it is off.
 
 ## Buttons
 
@@ -123,8 +113,8 @@ player starting playback, in this case an additional play command is redundant.
 
 ## Firmware updates
 
-The control daemon supports notifying the user of firmware updates and
-triggering their installation. Details are TBD.
+Planned: notifying the user of firmware updates and triggering their
+installation.
 
 ## Network API and browser app
 
