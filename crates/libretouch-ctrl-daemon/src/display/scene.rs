@@ -32,8 +32,11 @@ const DIM: u8 = 8;
 
 /// How long a long text rests before it scrolls, the time for one pixel, the
 /// space before the text comes round again, and how often it does.
-const SCROLL_REST: Duration = Duration::from_millis(1500);
+///
+/// The rest is a whole number of steps, so that every step of every line falls
+/// on the same beat.
 const SCROLL_STEP: Duration = Duration::from_millis(35);
+const SCROLL_REST: Duration = Duration::from_millis(35 * 43);
 const SCROLL_GAP: i32 = 32;
 const SCROLL_ROUNDS: u32 = 2;
 /// Columns over which a long text fades out at the sides.
@@ -68,30 +71,6 @@ struct Strip {
 }
 
 impl Strip {
-    fn round(&self) -> Duration {
-        SCROLL_REST + SCROLL_STEP * u32::try_from(self.pixels.width()).unwrap_or_default()
-    }
-
-    /// The first column in sight.
-    fn offset(&self, elapsed: Duration) -> usize {
-        let round = self.round();
-        if elapsed >= round * SCROLL_ROUNDS {
-            return 0;
-        }
-        let within = Duration::from_nanos(elapsed.as_nanos() as u64 % round.as_nanos() as u64);
-        (within.saturating_sub(SCROLL_REST).as_millis() / SCROLL_STEP.as_millis()) as usize
-    }
-
-    fn next_step(&self, elapsed: Duration) -> Option<Duration> {
-        let round = self.round();
-        let rounds = (elapsed.as_nanos() / round.as_nanos()) as u32;
-        if rounds >= SCROLL_ROUNDS {
-            return None;
-        }
-        let steps = self.offset(elapsed) as u32 + 1;
-        Some(round * rounds + SCROLL_REST + SCROLL_STEP * steps)
-    }
-
     fn draw(&self, target: &mut Surface, offset: usize) {
         let columns = INNER_WIDTH as usize;
         for (y, row) in (self.top..).zip(self.pixels.rows()) {
@@ -139,17 +118,37 @@ impl Page {
 
     fn at(&self, elapsed: Duration) -> Surface {
         let mut surface = self.still.clone();
+        let step = self.step(elapsed);
         for strip in &self.strips {
-            strip.draw(&mut surface, strip.offset(elapsed));
+            // A shorter line is back at its beginning and waits for the
+            // longest, so that they set off together again.
+            let offset = if step < strip.pixels.width() { step } else { 0 };
+            strip.draw(&mut surface, offset);
         }
         surface
     }
 
+    /// The time in which the longest line scrolls through once.
+    fn round(&self) -> Option<Duration> {
+        let width = self.strips.iter().map(|strip| strip.pixels.width()).max()?;
+        Some(SCROLL_REST + SCROLL_STEP * width as u32)
+    }
+
+    /// How many columns the lines have moved in this round.
+    fn step(&self, elapsed: Duration) -> usize {
+        let Some(round) = self.round() else { return 0 };
+        if elapsed >= round * SCROLL_ROUNDS {
+            return 0;
+        }
+        let within = Duration::from_nanos((elapsed.as_nanos() % round.as_nanos()) as u64);
+        (within.saturating_sub(SCROLL_REST).as_millis() / SCROLL_STEP.as_millis()) as usize
+    }
+
     fn next_change(&self, elapsed: Duration) -> Option<Duration> {
-        self.strips
-            .iter()
-            .filter_map(|strip| strip.next_step(elapsed))
-            .min()
+        let round = self.round()?;
+        let rounds = (elapsed.as_nanos() / round.as_nanos()) as u32;
+        let next = self.step(elapsed) as u32 + 1;
+        (rounds < SCROLL_ROUNDS).then(|| round * rounds + SCROLL_REST + SCROLL_STEP * next)
     }
 }
 
@@ -550,6 +549,30 @@ mod tests {
         assert_eq!(steps, width * 2);
         assert_eq!(back, 2);
         assert_eq!(now, start + (SCROLL_REST + SCROLL_STEP * width as u32) * 2);
+    }
+
+    #[test]
+    fn two_long_lines_move_in_step_in_both_rounds() {
+        let start = Instant::now();
+        let artist = "An artist with quite a long name";
+        let both = Player::new(active(LONG, artist, 30), start);
+        let title = Player::new(active(LONG, "x", 30), start);
+        let round = SCROLL_REST + SCROLL_STEP * (LARGE.width(LONG) + SCROLL_GAP) as u32;
+        assert!(MEDIUM.width(artist) < LARGE.width(LONG));
+        let mut now = start;
+        while let Some(next) = both.next_change(now)
+            && next < start + round * 2
+        {
+            // One beat for both: never a picture between two steps.
+            assert_eq!(title.next_change(now), Some(next));
+            now = next;
+        }
+        for elapsed in [Duration::ZERO, SCROLL_REST + SCROLL_STEP * 40] {
+            assert_eq!(
+                both.frame(start + elapsed),
+                both.frame(start + round + elapsed)
+            );
+        }
     }
 
     #[test]

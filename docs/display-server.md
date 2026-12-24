@@ -75,6 +75,11 @@ Both sides handle the payload as one block of bytes (`serde_bytes`). As a plain
 `Vec<u8>` it would be written and read byte by byte, which costs more than
 drawing the frame.
 
+The panel's bus is slow: a whole frame takes about 25 ms at 2 MHz. The server
+therefore compares each frame with the last one and sends only the rows from the
+first to the last difference. Clients always present whole frames and need not
+know.
+
 ## Phases
 
 ```
