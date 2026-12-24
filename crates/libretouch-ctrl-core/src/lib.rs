@@ -16,6 +16,6 @@ pub use state::{
     AmplifierState, BluetoothPairingSession, ConfirmationOutcome, ConfirmationSession,
     DegradedReason, DeviceState, DisplayState, MAX_DEVICE_NAME_BYTES, MAX_IDENTIFIER_BYTES,
     MAX_LABEL_BYTES, OperatingMode, OperationId, PairingCode, PlaybackMirror, PlaybackStatus,
-    PositionAnchor, Preset, Subsystem, TrackMetadata, WakeCause, WifiSetupMethod, WifiSetupSession,
-    WifiSetupView,
+    PositionAnchor, Preset, STANDBY_AFTER_SECONDS, Subsystem, TrackMetadata, WakeCause,
+    WifiSetupMethod, WifiSetupSession, WifiSetupView, is_valid_standby_after,
 };

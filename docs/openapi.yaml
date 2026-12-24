@@ -66,6 +66,20 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Power" }
         default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Change when the device enters standby by itself
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                standby_after_s: { type: integer, description: "Seconds without playback, 60 to 86400, or 0 for never" }
+      responses:
+        "200": { $ref: "#/components/responses/Power" }
+        default: { $ref: "#/components/responses/Problem" }
 
   /playback:
     get:
@@ -627,9 +641,10 @@ components:
         api_version: { type: integer }
     Power:
       type: object
-      required: [mode]
+      required: [mode, standby_after_s]
       properties:
         mode: { type: string, enum: [starting, active, standby] }
+        standby_after_s: { type: integer, description: "Seconds without playback before standby; 0 for never" }
     Track:
       type: object
       properties:

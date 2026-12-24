@@ -10,6 +10,20 @@
   const bluetooth = $derived(live.resources.bluetooth);
   const power = $derived(live.resources.power);
 
+  // A time set elsewhere is offered too, so that it can be shown.
+  const standbyTimes = $derived(
+    [...new Set([300, 900, 1800, 3600, 7200, power?.standby_after_s || 900])]
+      .sort((a, b) => a - b)
+      .concat(0),
+  );
+
+  function after(seconds: number): string {
+    if (seconds === 0) return 'Never';
+    if (seconds === 3600) return 'After 1 hour';
+    if (seconds % 3600 === 0) return `After ${seconds / 3600} hours`;
+    return `After ${Math.round(seconds / 60)} minutes`;
+  }
+
   let bass = $state<number | null>(null);
   const shownBass = $derived(bass ?? sound?.bass ?? 0);
   let bassTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,13 +130,20 @@
       <button onclick={edit}>Rename</button>
     </div>
   {/if}
-  <div class="row spread">
-    <span>{power?.mode === 'standby' ? 'In standby' : 'On'}</span>
-    <button
-      onclick={() =>
-        notice.run(() => api.setPower(power?.mode === 'standby' ? 'active' : 'standby'))}
-    >{power?.mode === 'standby' ? 'Switch on' : 'Standby'}</button>
-  </div>
+  <label class="row spread">
+    <span>Standby without playback</span>
+    <select
+      class="after"
+      disabled={!power}
+      value={power?.standby_after_s}
+      onchange={(event) =>
+        notice.run(() => api.setStandbyAfter(Number(event.currentTarget.value)))}
+    >
+      {#each standbyTimes as seconds (seconds)}
+        <option value={seconds}>{after(seconds)}</option>
+      {/each}
+    </select>
+  </label>
   <p class="muted">
     {device?.product}{device?.variant ? ` (${device.variant})` : ''} · version {device?.version}
   </p>
@@ -149,6 +170,10 @@
 </section>
 
 <style>
+  .after {
+    width: auto;
+  }
+
   .scale {
     font-size: 0.85rem;
     margin-top: 0.25rem;

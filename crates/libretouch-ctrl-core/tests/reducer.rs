@@ -32,6 +32,14 @@ fn active(status: PlaybackStatus) -> DeviceState {
     }
 }
 
+/// Active with nothing playing, so with the idle timer running.
+fn idle() -> DeviceState {
+    DeviceState {
+        idle_armed: true,
+        ..active(PlaybackStatus::Stopped)
+    }
+}
+
 fn command(
     state: DeviceState,
     command: Command,
@@ -48,32 +56,132 @@ fn operation(state: &DeviceState) -> OperationId {
     }
 }
 
-#[test]
-fn startup_snapshot_reconciles_active_and_amplifier() {
+fn observed_at_startup(status: PlaybackStatus) -> libretouch_ctrl_core::Reduction {
     let playback = PlaybackMirror {
         connected: true,
-        status: PlaybackStatus::Stopped,
+        status,
         ..PlaybackMirror::default()
     };
-    let result = reduce(
+    reduce(
         DeviceState::default(),
         Event::PlaybackObserved(playback),
         policy(),
-    );
+    )
+}
+
+fn armed_for(effects: &[Effect]) -> Option<Duration> {
+    effects.iter().rev().find_map(|effect| match effect {
+        Effect::ArmIdleTimer { deadline, .. } => Some(*deadline),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_booted_device_goes_to_standby() {
+    for status in [PlaybackStatus::Stopped, PlaybackStatus::Paused] {
+        let result = observed_at_startup(status);
+        let operation = operation(&result.state);
+        assert!(
+            result
+                .effects
+                .contains(&Effect::Batahola(BataholaCommand::Suspend { operation }))
+        );
+        assert!(!result.state.idle_armed);
+    }
+}
+
+#[test]
+fn a_device_that_plays_at_startup_stays_on() {
+    let result = observed_at_startup(PlaybackStatus::Playing);
     assert_eq!(result.state.operating_mode, OperatingMode::Active);
-    assert_eq!(result.state.revision, 1);
     assert!(
         result
             .effects
             .iter()
             .any(|effect| matches!(effect, Effect::SetAmplifierStandby { standby: false, .. }))
     );
+    assert!(!result.state.idle_armed);
+}
+
+#[test]
+fn a_wake_with_nothing_to_play_starts_the_idle_time() {
+    let mut state = active(PlaybackStatus::Stopped);
+    state.operating_mode = OperatingMode::Standby;
+    state.playback.suspended = true;
+    let result = command(state, Command::SetActive(true), CommandOrigin::Bus);
+    let operation = operation(&result.state);
+    let result = reduce(
+        result.state,
+        Event::AmplifierSet {
+            operation,
+            standby: false,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    // The observation comes first, the reply completes the wake.
+    let mut playback = result.state.playback.clone();
+    playback.suspended = false;
+    let result = reduce(result.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(armed_for(&result.effects), None);
+    let result = reduce(
+        result.state,
+        Event::BataholaResumed {
+            operation,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Active);
+    assert_eq!(armed_for(&result.effects), Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn a_key_press_starts_the_idle_time_again() {
+    let first = reduce(active(PlaybackStatus::Paused), Event::Activity, policy());
+    let second = reduce(first.state.clone(), Event::Activity, policy());
+    assert!(second.state.idle_armed);
+    assert!(second.state.idle_generation > first.state.idle_generation);
+    assert!(armed_for(&second.effects).is_some());
+}
+
+#[test]
+fn the_time_until_standby_is_validated_persisted_and_applied() {
+    let idle = reduce(active(PlaybackStatus::Stopped), Event::Activity, policy());
+    let set =
+        |state, seconds| command(state, Command::SetStandbyAfter(seconds), CommandOrigin::Bus);
+
+    let longer = set(idle.state, 1800);
     assert!(
-        result
+        longer
             .effects
             .iter()
-            .any(|effect| matches!(effect, Effect::ArmIdleTimer { .. }))
+            .any(|effect| matches!(effect, Effect::Persist(p) if p.standby_after == Some(1800)))
     );
+    assert_eq!(armed_for(&longer.effects), Some(Duration::from_mins(30)));
+
+    let never = set(longer.state, 0);
+    assert_eq!(never.state.standby_after, Some(0));
+    assert!(!never.state.idle_armed);
+    assert_eq!(armed_for(&never.effects), None);
+
+    for bad in [1, 59, 86_401] {
+        assert_eq!(set(never.state.clone(), bad).state.standby_after, Some(0));
+    }
+}
+
+#[test]
+fn a_loaded_time_until_standby_replaces_the_configured_one() {
+    let idle = reduce(active(PlaybackStatus::Stopped), Event::Activity, policy());
+    let loaded = reduce(
+        idle.state,
+        Event::PersistentLoaded(Box::new(libretouch_ctrl_core::PersistentState {
+            standby_after: Some(3600),
+            ..Default::default()
+        })),
+        policy(),
+    );
+    assert_eq!(armed_for(&loaded.effects), Some(Duration::from_hours(1)));
 }
 
 #[test]
@@ -139,11 +247,7 @@ fn keypad_and_authenticated_api_commands_open_the_sixty_second_bluetooth_window(
     );
     assert!(api.state.bluetooth_pairing_window.is_some());
 
-    let remote = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginBluetoothPairing,
-        CommandOrigin::Ir,
-    );
+    let remote = command(idle(), Command::BeginBluetoothPairing, CommandOrigin::Ir);
     assert!(remote.state.bluetooth_pairing_window.is_none());
     assert!(remote.effects.is_empty());
 
@@ -774,11 +878,7 @@ fn volumes_are_finite_and_clamped_at_core_boundary() {
             .effects
             .contains(&Effect::Batahola(BataholaCommand::SetVolume(1.0)))
     );
-    let invalid = command(
-        active(PlaybackStatus::Stopped),
-        Command::SetVolume(f64::NAN),
-        CommandOrigin::Keypad,
-    );
+    let invalid = command(idle(), Command::SetVolume(f64::NAN), CommandOrigin::Keypad);
     assert!(invalid.effects.is_empty());
     let mut observed = PlaybackMirror {
         connected: true,

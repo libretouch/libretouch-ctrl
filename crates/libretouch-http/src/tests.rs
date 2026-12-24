@@ -347,6 +347,23 @@ async fn power_name_and_bluetooth() {
         .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    for (seconds, expected) in [
+        (0, StatusCode::OK),
+        (1800, StatusCode::OK),
+        (5, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let (status, body) = h
+            .call(
+                Method::PATCH,
+                "/api/v1/power",
+                Some(json!({"standby_after_s": seconds})),
+            )
+            .await;
+        assert_eq!(status, expected);
+        if status == StatusCode::OK {
+            assert_eq!(body, json!({"mode": "standby", "standby_after_s": seconds}));
+        }
+    }
     let (status, body) = h
         .call(
             Method::PATCH,

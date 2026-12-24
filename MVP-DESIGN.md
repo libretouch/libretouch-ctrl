@@ -1,7 +1,12 @@
 # libretouch-ctrl MVP detailed design
 
+> **Historical.** This was the plan of the first version and is not kept up to
+> date. The display and the HTTPS API have since moved to processes of their
+> own, among other changes. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
+> current design.
+
 This document turns the five stages in
-[`ARCHITECTURE.md`](ARCHITECTURE.md#minimum-viable-product) into implementation
+the architecture of that time into implementation
 work. It is the handoff contract for each stage: later stages may add types and
 adapters, but must not bypass the coordinator or create a second authority for
 device state.

@@ -278,6 +278,15 @@ impl ConfirmationOutcome {
 
 pub const MAX_DEVICE_NAME_BYTES: usize = 64;
 
+/// The time without playback after which the device enters standby, in
+/// seconds. Zero means never.
+pub const STANDBY_AFTER_SECONDS: std::ops::RangeInclusive<u32> = 60..=86_400;
+
+#[must_use]
+pub fn is_valid_standby_after(seconds: u32) -> bool {
+    seconds == 0 || STANDBY_AFTER_SECONDS.contains(&seconds)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub revision: u64,
@@ -289,6 +298,9 @@ pub struct DeviceState {
     pub presets: [Option<Preset>; 6],
     /// The user-visible name; `None` until one is set.
     pub device_name: Option<String>,
+    /// Seconds without playback before standby, zero for never; `None` until
+    /// one is set, which leaves it to the configuration.
+    pub standby_after: Option<u32>,
     pub confirmation: Option<ConfirmationSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
@@ -326,6 +338,7 @@ impl Default for DeviceState {
             display: DisplayState::Unknown,
             presets: std::array::from_fn(|_| None),
             device_name: None,
+            standby_after: None,
             confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,

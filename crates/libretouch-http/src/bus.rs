@@ -142,7 +142,7 @@ pub struct CtrlBus {
 
 fn ctrl_resources(property: &str) -> &'static [&'static str] {
     match property {
-        "Mode" => &["power"],
+        "Mode" | "StandbyAfter" => &["power"],
         "DeviceName" | "HasDisplay" => &["device"],
         "Presets" => &["presets"],
         "BluetoothPairing" => &["bluetooth"],
@@ -229,7 +229,10 @@ impl Device for CtrlBus {
             mode::STANDBY => Mode::Standby,
             _ => Mode::Starting,
         };
-        Ok(PowerView { mode })
+        Ok(PowerView {
+            mode,
+            standby_after_s: self.proxy.standby_after().await.map_err(port_error)?,
+        })
     }
 
     async fn set_power(&self, target: &Mode) -> PortResult<()> {
@@ -239,6 +242,13 @@ impl Device for CtrlBus {
             Mode::Starting => return Err(PortError::Invalid("not a target mode".into())),
         };
         self.proxy.set_mode(value).await.map_err(port_error)
+    }
+
+    async fn set_standby_after(&self, seconds: u32) -> PortResult<()> {
+        self.proxy
+            .set_standby_after(seconds)
+            .await
+            .map_err(port_error)
     }
 
     async fn presets(&self) -> PortResult<Vec<PresetView>> {

@@ -58,6 +58,8 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PowerView {
     pub mode: Mode,
+    /// Seconds without playback before standby; zero for never.
+    pub standby_after_s: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -248,6 +250,7 @@ pub trait Device: Send + Sync + 'static {
     async fn set_name(&self, name: &str) -> PortResult<()>;
     async fn power(&self) -> PortResult<PowerView>;
     async fn set_power(&self, mode: &Mode) -> PortResult<()>;
+    async fn set_standby_after(&self, seconds: u32) -> PortResult<()>;
     async fn presets(&self) -> PortResult<Vec<PresetView>>;
     async fn assign_preset(
         &self,
@@ -315,6 +318,7 @@ pub mod fake {
     pub struct FakeDevice {
         pub name: Mutex<String>,
         pub mode: Mutex<Mode>,
+        pub standby_after: Mutex<u32>,
         pub presets: Mutex<Vec<PresetView>>,
         pub pairing: Mutex<bool>,
         pub wifi: Mutex<WifiView>,
@@ -332,6 +336,7 @@ pub mod fake {
             Self {
                 name: Mutex::new("Kitchen".into()),
                 mode: Mutex::new(Mode::Active),
+                standby_after: Mutex::new(900),
                 presets: Mutex::new(
                     (1..=6)
                         .map(|slot| PresetView {
@@ -392,10 +397,19 @@ pub mod fake {
         async fn power(&self) -> PortResult<PowerView> {
             Ok(PowerView {
                 mode: self.mode.lock().unwrap().clone(),
+                standby_after_s: *self.standby_after.lock().unwrap(),
             })
         }
         async fn set_power(&self, mode: &Mode) -> PortResult<()> {
             mode.clone_into(&mut self.mode.lock().unwrap());
+            let _ = self.changed.send("power");
+            Ok(())
+        }
+        async fn set_standby_after(&self, seconds: u32) -> PortResult<()> {
+            if seconds != 0 && seconds < 60 {
+                return Err(PortError::Invalid("too short".into()));
+            }
+            *self.standby_after.lock().unwrap() = seconds;
             let _ = self.changed.send("power");
             Ok(())
         }

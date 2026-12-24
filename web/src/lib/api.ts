@@ -74,6 +74,8 @@ export class Api {
   rename = (name: string) => this.request<Device>('PATCH', '/device', { name });
   setPower = (mode: Exclude<Mode, 'starting'>) =>
     this.request<unknown>('PUT', '/power', { mode });
+  setStandbyAfter = (standby_after_s: number) =>
+    this.request<unknown>('PATCH', '/power', { standby_after_s });
   transport = (action: 'play' | 'pause' | 'stop' | 'next' | 'previous') =>
     this.request<void>('POST', `/playback/${action}`);
   seek = (position_ms: number) =>
