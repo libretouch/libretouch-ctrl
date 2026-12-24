@@ -73,6 +73,9 @@ pub enum PlaybackStatus {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TrackView {
+    /// Its id within the source. For a browsable source, what a preset and
+    /// `POST .../items/play` take.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -577,6 +580,7 @@ pub mod fake {
                 status: *self.status.lock().unwrap(),
                 source: self.active.lock().unwrap().clone(),
                 track: TrackView {
+                    id: Some("song-1".into()),
                     title: Some("Song".into()),
                     ..TrackView::default()
                 },

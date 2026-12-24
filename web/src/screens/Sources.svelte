@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
+  import PresetSlots from '../lib/PresetSlots.svelte';
   import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { describe, notice } from '../lib/notice.svelte';
@@ -170,21 +171,6 @@
   function remove(item: Item) {
     void edited((source, path) => api.removeItem(source, path, item.id ?? ''));
   }
-
-  async function save(item: Item, slot: number) {
-    if (!open || !item.id) return;
-    const source = open.id;
-    picked = null;
-    await notice.run(async () => {
-      await api.assignPreset(slot, {
-        source_id: source,
-        item_id: item.id ?? '',
-        title: item.title,
-        subtitle: item.subtitle,
-      });
-      notice.show(`Saved as preset ${slot}`);
-    });
-  }
 </script>
 
 {#if open}
@@ -242,12 +228,15 @@
               <button aria-label="Save {item.title} as a preset" onclick={() => pick(item, 'preset')}><Icon name="star" /></button>
             {/if}
           </li>
-          {#if picked?.item === item && picked.form === 'preset'}
-            <li class="slots">
-              <span class="muted">Preset:</span>
-              {#each [1, 2, 3, 4, 5, 6] as slot (slot)}
-                <button onclick={() => save(item, slot)}>{slot}</button>
-              {/each}
+          {#if picked?.item === item && picked.form === 'preset' && item.id}
+            <li>
+              <PresetSlots
+                source={open.id}
+                item={item.id}
+                title={item.title}
+                subtitle={item.subtitle}
+                onsaved={() => (picked = null)}
+              />
             </li>
           {:else if picked?.item === item}
             <li>
@@ -340,13 +329,5 @@
     display: flex;
     flex-direction: column;
     border-radius: 0;
-  }
-
-  .slots {
-    flex-wrap: wrap;
-  }
-
-  .slots button {
-    min-width: 44px;
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
+  import PresetSlots from '../lib/PresetSlots.svelte';
   import { api, clock } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { notice } from '../lib/notice.svelte';
@@ -8,9 +9,11 @@
   const volume = $derived(live.resources.volume);
   const power = $derived(live.resources.power);
   const sources = $derived(live.resources.sources ?? []);
-  const sourceName = $derived(
-    sources.find((source) => source.id === playback?.source)?.name ?? playback?.source ?? '',
-  );
+  const source = $derived(sources.find((source) => source.id === playback?.source));
+  const sourceName = $derived(source?.name ?? playback?.source ?? '');
+  // Only what a source lists can be started again, so only that can be a preset.
+  const item = $derived(source?.browsable ? (playback?.track.id ?? null) : null);
+  let choosing = $state(false);
   const playing = $derived(
     playback?.status === 'playing' || playback?.status === 'buffering',
   );
@@ -69,6 +72,20 @@
       ><Icon name={playing ? 'pause' : 'play'} /></button>
       <button class="icon" aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
     </div>
+    {#if source && item}
+      <button aria-expanded={choosing} onclick={() => (choosing = !choosing)}>
+        <Icon name="star" /> Save as preset
+      </button>
+      {#if choosing}
+        <PresetSlots
+          source={source.id}
+          {item}
+          title={playback?.track.title ?? null}
+          subtitle={playback?.track.artist ?? null}
+          onsaved={() => (choosing = false)}
+        />
+      {/if}
+    {/if}
   </section>
 
   <section class="card stack">
