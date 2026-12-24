@@ -648,6 +648,7 @@ components:
     Track:
       type: object
       properties:
+        id: { type: [string, "null"], description: "Its id within the source. For a browsable source, what a preset and /items/play take" }
         title: { type: [string, "null"] }
         artist: { type: [string, "null"] }
         album: { type: [string, "null"] }

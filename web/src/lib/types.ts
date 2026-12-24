@@ -20,6 +20,7 @@ export interface Power {
 export type PlaybackStatus = 'stopped' | 'playing' | 'paused' | 'buffering';
 
 export interface Track {
+  id: string | null;
   title: string | null;
   artist: string | null;
   album: string | null;

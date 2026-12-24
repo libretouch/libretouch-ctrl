@@ -36,7 +36,7 @@
       </li>
     {/each}
   </ul>
-  <p class="muted hint">To save a preset, browse a source and tap <Icon name="star" /> next to an item.</p>
+  <p class="muted hint">To save a preset, tap <Icon name="star" /> under what is playing, or next to an item in a source's list.</p>
 </section>
 
 <style>

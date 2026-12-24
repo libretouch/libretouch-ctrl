@@ -894,6 +894,21 @@ mod tests {
         assert_eq!(generation, 2, "the first attempt found no daemon");
     }
 
+    /// The next event that is not a snapshot. One may repeat the last: a change
+    /// is reported by its signal and by the read that follows a connection.
+    async fn next_change(events: &mut mpsc::Receiver<BataholaEvent>) -> BataholaEvent {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match events.recv().await.expect("event stream") {
+                    BataholaEvent::Observed { .. } => {}
+                    event => break event,
+                }
+            }
+        })
+        .await
+        .expect("an event other than a snapshot")
+    }
+
     #[tokio::test]
     async fn private_bus_snapshot_delta_disconnect_and_fresh_generation() {
         let bus = PrivateBus::start();
@@ -930,10 +945,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let activation = tokio::time::timeout(Duration::from_secs(1), events.recv())
-            .await
-            .expect("source activation event")
-            .expect("event stream");
+        let activation = next_change(&mut events).await;
         assert_eq!(
             activation,
             BataholaEvent::SourceActivated {
@@ -945,10 +957,7 @@ mod tests {
 
         drop(emitter);
         drop(first_connection);
-        let disconnected = tokio::time::timeout(Duration::from_secs(1), events.recv())
-            .await
-            .expect("disconnect event")
-            .expect("event stream");
+        let disconnected = next_change(&mut events).await;
         assert_eq!(
             disconnected,
             BataholaEvent::Disconnected {

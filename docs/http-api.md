@@ -108,7 +108,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `GET /api/v1/power` | `{ mode: "starting" \| "active" \| "standby", standby_after_s }` |
 | `PUT /api/v1/power` | `{ mode }` |
 | `PATCH /api/v1/power` | `{ standby_after_s }`: seconds without playback, 0 for never |
-| `GET /api/v1/playback` | `{ status, source, track: { title, artist, album, artwork_url, duration_ms, live }, position_ms }` |
+| `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, artwork_url, duration_ms, live }, position_ms }` |
 | `POST /api/v1/playback/{play,pause,stop,next,previous}` | 204 |
 | `POST /api/v1/playback/seek` | `{ position_ms }` |
 | `GET /api/v1/volume` | `{ level: 0..100, muted }` |

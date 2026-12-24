@@ -326,6 +326,14 @@ async fn presets_are_assigned_activated_and_cleared() {
 }
 
 #[tokio::test]
+async fn what_is_playing_names_the_item_a_preset_takes() {
+    let h = Harness::new("http-playing-item");
+    let (status, body) = h.call(Method::GET, "/api/v1/playback", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["track"]["id"], "song-1");
+}
+
+#[tokio::test]
 async fn power_name_and_bluetooth() {
     let h = Harness::new("http-device");
     let (status, body) = h

@@ -484,6 +484,7 @@ impl Player for BataholaBus {
             status: status(proxy.status().await.map_err(port_error)?),
             source,
             track: TrackView {
+                id: track.id.clone(),
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
