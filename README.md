@@ -51,8 +51,13 @@ Mode changes can also be achieved via push-buttons, IR remote, or network APIs.
 
 ## Settings
 
-The device name, the time until standby, bass, presets, radio stations and
-Wi-Fi are set in the browser app. A settings menu on the display is planned.
+The device name, the time until standby, night mode, bass, presets, radio
+stations and Wi-Fi are set in the browser app. A settings menu on the display is planned.
+
+Night mode dims the display between two times of the day and makes the speaker
+quieter: it lowers what full volume stands for, so the volume keeps its number
+and every setting is quieter. Both fade in and out over a time that can be set.
+The time zone comes from the browser that sets it.
 
 ## Wi-Fi
 

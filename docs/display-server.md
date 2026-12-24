@@ -47,6 +47,7 @@ interface `org.libretouch.Display1`.
 | `Height` | `u` | 96 |
 | `BitsPerPixel` | `u` | 4 |
 | `FrameBytes` | `u` | 6144 — size a `Present` payload from this, do not assume |
+| `Brightness` | `u` | read/write: percent of the usual brightness, 1–100; stays until it is set again |
 | `Phase` | `s` | `splash`, `handing-over`, `client`, `off`. Diagnostics only |
 
 `Phase` races with your own calls by definition. Read it in a log, never

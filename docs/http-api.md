@@ -48,6 +48,7 @@ system bus. Properties emit `PropertiesChanged`.
 | `Mode` | property `s`, read | `"starting"`, `"active"` or `"standby"`; a transition reports its target |
 | `SetMode(s mode)` | method | request active/standby; same policy as the power key |
 | `StandbyAfter` | property `u`, read/write | seconds without playback before standby, 60–86400, or 0 for never |
+| `NightMode` | property `(bqqqyys)`, read/write | enabled; begin and end in minutes after midnight; minutes to fade in and out, 1–60; brightness of the display, 1–100 %; what full volume stands for, 10–100 %; IANA time zone, empty for UTC |
 | `DeviceName` | property `s`, read/write | user-visible name, 1–64 bytes UTF-8; also the Bluetooth alias |
 | `Product`, `Variant`, `Version` | properties `s`, read | e.g. `"SoundTouch 20"`, `"spotty"`, firmware version |
 | `HasDisplay` | property `b`, read | whether the device can show codes |
@@ -108,6 +109,8 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `GET /api/v1/power` | `{ mode: "starting" \| "active" \| "standby", standby_after_s }` |
 | `PUT /api/v1/power` | `{ mode }` |
 | `PATCH /api/v1/power` | `{ standby_after_s }`: seconds without playback, 0 for never |
+| `GET /api/v1/night` | `{ enabled, start: "HH:MM", end: "HH:MM", fade_min: 1..60, brightness: 1..100, volume: 10..100, time_zone }`; `volume` is what full volume stands for at night, so `level` in `/volume` keeps its number |
+| `PATCH /api/v1/night` | any of these. The speaker does not know its time zone, so send it along with the times |
 | `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, artwork_url, duration_ms, live }, position_ms }`; `position_ms` is where playback was at the time of the answer. While playing it goes on by itself, and `events` reports only jumps |
 | `POST /api/v1/playback/{play,pause,stop,next,previous}` | 204 |
 | `POST /api/v1/playback/seek` | `{ position_ms }` |

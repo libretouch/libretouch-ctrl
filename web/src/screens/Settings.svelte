@@ -3,6 +3,7 @@
   import { live } from '../lib/live.svelte';
   import { describe, notice } from '../lib/notice.svelte';
   import type { Client } from '../lib/types';
+  import NightCard from './Night.svelte';
   import WifiCard from './Wifi.svelte';
 
   const device = $derived(live.resources.device);
@@ -113,6 +114,8 @@
     onclick={() => notice.run(() => api.openBluetoothPairing())}
   >Pair a new device</button>
 </section>
+
+<NightCard />
 
 <WifiCard />
 

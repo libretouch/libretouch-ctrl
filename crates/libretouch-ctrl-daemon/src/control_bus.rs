@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use libretouch_control_ipc::{PresetEntry, WifiNetwork, WifiStatus, mode, outcome};
 use libretouch_ctrl_core::{
-    Command, CommandOrigin, ConfirmationOutcome, DeviceState, DisplayState, OperatingMode,
-    PairingCode, Preset, PresetSlot,
+    Command, CommandOrigin, ConfirmationOutcome, DeviceState, DisplayState, NightMode,
+    OperatingMode, PairingCode, Preset, PresetSlot,
 };
 use tokio::sync::broadcast;
 use zbus::object_server::SignalEmitter;
@@ -221,6 +221,47 @@ impl ControlService {
             ));
         }
         self.command(Command::SetStandbyAfter(seconds)).await
+    }
+
+    #[zbus(property)]
+    async fn night_mode(&self) -> libretouch_control_ipc::NightMode {
+        let night = self.state().night;
+        libretouch_control_ipc::NightMode {
+            enabled: night.enabled,
+            start: night.start,
+            end: night.end,
+            fade: night.fade,
+            brightness: night.brightness,
+            volume: night.volume,
+            time_zone: night.time_zone,
+        }
+    }
+
+    #[zbus(property)]
+    async fn set_night_mode(
+        &mut self,
+        night: libretouch_control_ipc::NightMode,
+    ) -> fdo::Result<()> {
+        let night = NightMode {
+            enabled: night.enabled,
+            start: night.start,
+            end: night.end,
+            fade: night.fade,
+            brightness: night.brightness,
+            volume: night.volume,
+            time_zone: night.time_zone,
+        };
+        if !night.is_valid() {
+            return Err(fdo::Error::InvalidArgs(
+                "start and end must be different times of the day, the fade 1 to 60 minutes, \
+                 the brightness 1 to 100 and the volume 10 to 100 percent"
+                    .into(),
+            ));
+        }
+        if crate::night::time_zone(&night.time_zone).is_none() {
+            return Err(fdo::Error::InvalidArgs("unknown time zone".into()));
+        }
+        self.command(Command::SetNightMode(night)).await
     }
 
     #[zbus(property)]
@@ -446,6 +487,9 @@ pub async fn serve(
         if current.standby_after != previous.standby_after {
             let _ = service.standby_after_changed(emitter).await;
         }
+        if current.night != previous.night {
+            let _ = service.night_mode_changed(emitter).await;
+        }
         if presets_of(&current) != presets_of(&previous) {
             let _ = service.presets_changed(emitter).await;
         }
@@ -638,6 +682,25 @@ mod tests {
             control.set_standby_after(1800).await.unwrap();
             assert_eq!(control.standby_after().await.unwrap(), 1800);
             assert!(control.set_standby_after(5).await.is_err());
+
+            let mut night = control.night_mode().await.unwrap();
+            assert!(!night.enabled);
+            night.enabled = true;
+            night.time_zone = "Europe/Berlin".into();
+            control.set_night_mode(night.clone()).await.unwrap();
+            assert_eq!(control.night_mode().await.unwrap(), night);
+            for bad in [
+                libretouch_control_ipc::NightMode {
+                    end: night.start,
+                    ..night.clone()
+                },
+                libretouch_control_ipc::NightMode {
+                    time_zone: "Mars".into(),
+                    ..night.clone()
+                },
+            ] {
+                assert!(control.set_night_mode(bad).await.is_err());
+            }
 
             assert_eq!(control.presets().await.unwrap().len(), 6);
             assert!(control.activate_preset(9).await.is_err());

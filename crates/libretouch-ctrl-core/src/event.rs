@@ -79,6 +79,8 @@ pub enum Event {
         operation: OperationId,
         result: Result<(), EffectError>,
     },
+    /// How far into the night it is, in percent.
+    NightLevel(u8),
     ConfirmationExpired {
         id: String,
     },

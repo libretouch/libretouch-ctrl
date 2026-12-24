@@ -152,6 +152,14 @@ impl DisplayView {
     }
 }
 
+/// How bright a view is. At night too, a phone has to be able to read a code.
+fn brightness(state: &DeviceState, view: &DisplayView) -> u8 {
+    match view {
+        DisplayView::WifiSetup(_) => 100,
+        _ => state.night.brightness_at(state.night_level.unwrap_or(0)),
+    }
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn volume_percent(volume: f64) -> u8 {
     // The core normalizes volume, and this clamp proves the rounded value is 0..=100.
@@ -178,6 +186,9 @@ pub trait DisplayPort: Send + 'static {
     /// that are still waiting for their time.
     async fn show(&mut self, frame: Frame, at: Option<Instant>) -> Result<(), DisplayError>;
     async fn blank(&mut self) -> Result<(), DisplayError>;
+    /// Set the brightness in percent of the usual one. It stays until it is
+    /// set again, and has no effect on the frames themselves.
+    async fn set_brightness(&mut self, percent: u8);
 }
 
 #[derive(Clone, Debug)]
@@ -308,6 +319,7 @@ async fn run_worker(
             // can be told apart from the journal alone.
             tracing::debug!(revision, blank, ?view, "presenting");
             let now = Instant::now();
+            port.set_brightness(brightness(&state, &view)).await;
             player.set_view(view, now);
             let result = if blank {
                 port.blank().await
@@ -446,6 +458,17 @@ mod tests {
     }
 
     #[test]
+    fn the_night_dims_everything_but_a_code_for_a_phone() {
+        let mut state = DeviceState::default();
+        state.night.brightness = 20;
+        assert_eq!(brightness(&state, &DisplayView::Starting), 100);
+        state.night_level = Some(100);
+        assert_eq!(brightness(&state, &DisplayView::Starting), 20);
+        let code = DisplayView::WifiSetup(WifiSetupView::Starting);
+        assert_eq!(brightness(&state, &code), 100);
+    }
+
+    #[test]
     fn progress_goes_on_only_while_playing() {
         let second = Duration::from_secs(1);
         let mut playback = PlaybackMirror {
@@ -484,6 +507,7 @@ mod tests {
         frames: Arc<Mutex<Vec<Frame>>>,
         times: Arc<Mutex<Vec<Option<Instant>>>>,
         blanks: Arc<Mutex<usize>>,
+        brightness: Arc<Mutex<Vec<u8>>>,
         results: Arc<Mutex<VecDeque<Result<(), DisplayError>>>>,
     }
 
@@ -498,6 +522,10 @@ mod tests {
         async fn blank(&mut self) -> Result<(), DisplayError> {
             *self.blanks.lock().unwrap() += 1;
             self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+
+        async fn set_brightness(&mut self, percent: u8) {
+            self.brightness.lock().unwrap().push(percent);
         }
     }
 

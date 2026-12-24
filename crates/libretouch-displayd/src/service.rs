@@ -240,6 +240,27 @@ impl Display {
         u32::try_from(GREY4_FRAME_BYTES).unwrap_or(u32::MAX)
     }
 
+    /// Brightness in percent of the usual one, 1 to 100. It stays until it is
+    /// set again, also while the panel is off.
+    #[zbus(property)]
+    async fn brightness(&self) -> u32 {
+        self.inner.lock().await.output.brightness().into()
+    }
+
+    #[zbus(property)]
+    async fn set_brightness(&self, percent: u32) -> fdo::Result<()> {
+        let percent = u8::try_from(percent)
+            .ok()
+            .filter(|percent| (1..=100).contains(percent))
+            .ok_or_else(|| fdo::Error::InvalidArgs("brightness must be 1 to 100".into()))?;
+        self.inner
+            .lock()
+            .await
+            .output
+            .set_brightness(percent)
+            .map_err(|error| fdo::Error::Failed(error.to_string()))
+    }
+
     /// "splash", "handing-over", "client" or "off". Diagnostics only --
     /// clients must not branch on it, because it races with their own calls.
     #[zbus(property)]

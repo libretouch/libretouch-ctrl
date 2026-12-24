@@ -6,7 +6,7 @@
 //! and confirmations by the person at the device. See `docs/http-api.md`.
 
 use serde::{Deserialize, Serialize};
-use zbus::zvariant::Type;
+use zbus::{OwnedVariant, Variant, zvariant::Type};
 
 /// Well-known bus name, on the system bus.
 pub const BUS_NAME: &str = "org.libretouch.Control";
@@ -73,6 +73,23 @@ pub struct WifiNetwork {
     pub saved: bool,
 }
 
+/// When the display is darker and the speaker quieter, and by how much.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type, Variant, OwnedVariant)]
+pub struct NightMode {
+    pub enabled: bool,
+    /// When it begins and ends, in minutes after midnight.
+    pub start: u16,
+    pub end: u16,
+    /// How many minutes it takes to fade in and out, 1 to 60.
+    pub fade: u16,
+    /// The display's brightness at night, 1 to 100 percent of the usual one.
+    pub brightness: u8,
+    /// What full volume stands for at night, 10 to 100 percent.
+    pub volume: u8,
+    /// The IANA name, such as `Europe/Berlin`; UTC while empty.
+    pub time_zone: String,
+}
+
 /// One preset slot as the `Presets` property carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PresetEntry {
@@ -114,6 +131,11 @@ pub trait Control {
     fn standby_after(&self) -> zbus::Result<u32>;
     #[zbus(property)]
     fn set_standby_after(&self, seconds: u32) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn night_mode(&self) -> zbus::Result<NightMode>;
+    #[zbus(property)]
+    fn set_night_mode(&self, night: NightMode) -> zbus::Result<()>;
 
     /// For example `"SoundTouch 20 Series III"`.
     #[zbus(property)]

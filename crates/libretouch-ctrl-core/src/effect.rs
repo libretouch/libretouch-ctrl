@@ -12,10 +12,19 @@ pub enum BataholaCommand {
     Previous,
     SetVolume(f64),
     SetMuted(bool),
+    /// What full volume stands for, 0 to 1.
+    SetMaxVolume(f64),
     SelectSource(String),
-    ActivateSourceItem { source_id: String, item_id: String },
-    Suspend { operation: OperationId },
-    Resume { operation: OperationId },
+    ActivateSourceItem {
+        source_id: String,
+        item_id: String,
+    },
+    Suspend {
+        operation: OperationId,
+    },
+    Resume {
+        operation: OperationId,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -25,6 +34,8 @@ pub struct PersistentState {
     pub device_name: Option<String>,
     #[serde(default)]
     pub standby_after: Option<u32>,
+    #[serde(default)]
+    pub night: crate::NightMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

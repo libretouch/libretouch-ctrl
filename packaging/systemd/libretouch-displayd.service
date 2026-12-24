@@ -78,6 +78,8 @@ ProtectHome=true
 PrivateTmp=disconnected
 PrivateNetwork=true
 ProtectKernelTunables=true
+# The panel's brightness, which that would protect as well.
+ReadWritePaths=-/sys/devices
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictNamespaces=true

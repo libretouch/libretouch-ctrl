@@ -5,12 +5,14 @@
 pub mod command;
 pub mod effect;
 pub mod event;
+pub mod night;
 pub mod reducer;
 pub mod state;
 
 pub use command::{Command, CommandOrigin, PresetSlot, VolumeDirection};
 pub use effect::{BataholaCommand, Effect, PersistentState};
 pub use event::{AdapterStatus, EffectError, Event};
+pub use night::NightMode;
 pub use reducer::{Policy, Reduction, reduce};
 pub use state::{
     AmplifierState, BluetoothPairingSession, ConfirmationOutcome, ConfirmationSession,

@@ -17,6 +17,7 @@ drm.workspace = true
 futures-util.workspace = true
 evdev.workspace = true
 gpiod.workspace = true
+jiff.workspace = true
 libretouch-ctrl-core.workspace = true
 libretouch-control-ipc.workspace = true
 qrcodegen.workspace = true

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
-use libretouch_control_ipc::{ControlProxy, PresetEntry, mode, wifi};
+use libretouch_control_ipc::{ControlProxy, NightMode, PresetEntry, mode, wifi};
 use tokio::sync::broadcast;
 use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
@@ -18,8 +18,9 @@ use zbus::{Connection, Variant};
 use crate::batahola::{self, capability};
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
-    Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView,
-    SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView, WifiState, WifiView,
+    NightView, Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView,
+    PresetView, SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView,
+    WifiState, WifiView,
 };
 
 /// Map a D-Bus failure onto what the API reports. By value, to fit
@@ -139,6 +140,7 @@ pub struct CtrlBus {
 fn ctrl_resources(property: &str) -> &'static [&'static str] {
     match property {
         "Mode" | "StandbyAfter" => &["power"],
+        "NightMode" => &["night"],
         "DeviceName" | "HasDisplay" => &["device"],
         "Presets" => &["presets"],
         "BluetoothPairing" => &["bluetooth"],
@@ -164,7 +166,7 @@ impl CtrlBus {
             libretouch_control_ipc::OBJECT_PATH,
             libretouch_control_ipc::INTERFACE,
             |property, _| ctrl_resources(property),
-            &["device", "power", "presets", "bluetooth", "wifi"],
+            &["device", "power", "night", "presets", "bluetooth", "wifi"],
             bus.changed.clone(),
         ));
         let mut results = bus.proxy.receive_confirmation_result().await?;
@@ -179,6 +181,24 @@ impl CtrlBus {
         });
         Ok(bus)
     }
+}
+
+/// Minutes after midnight as `HH:MM`, and back.
+fn clock_time(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn minutes(time: &str) -> PortResult<u16> {
+    time.split_once(':')
+        .filter(|parts| {
+            [parts.0, parts.1]
+                .iter()
+                .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .and_then(|(hours, minutes)| Some((hours.parse().ok()?, minutes.parse().ok()?)))
+        .filter(|&(hours, minutes): &(u16, u16)| hours < 24 && minutes < 60)
+        .map(|(hours, minutes)| hours * 60 + minutes)
+        .ok_or_else(|| PortError::Invalid("a time must be HH:MM".into()))
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -243,6 +263,34 @@ impl Device for CtrlBus {
     async fn set_standby_after(&self, seconds: u32) -> PortResult<()> {
         self.proxy
             .set_standby_after(seconds)
+            .await
+            .map_err(port_error)
+    }
+
+    async fn night(&self) -> PortResult<NightView> {
+        let night = self.proxy.night_mode().await.map_err(port_error)?;
+        Ok(NightView {
+            enabled: night.enabled,
+            start: clock_time(night.start),
+            end: clock_time(night.end),
+            fade_min: night.fade,
+            brightness: night.brightness,
+            volume: night.volume,
+            time_zone: non_empty(night.time_zone),
+        })
+    }
+
+    async fn set_night(&self, night: NightView) -> PortResult<()> {
+        self.proxy
+            .set_night_mode(NightMode {
+                enabled: night.enabled,
+                start: minutes(&night.start)?,
+                end: minutes(&night.end)?,
+                fade: night.fade_min,
+                brightness: night.brightness,
+                volume: night.volume,
+                time_zone: night.time_zone.unwrap_or_default(),
+            })
             .await
             .map_err(port_error)
     }
@@ -695,6 +743,17 @@ impl Player for BataholaBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_of_the_day_are_written_and_read() {
+        for (count, time) in [(0, "00:00"), (425, "07:05"), (1439, "23:59")] {
+            assert_eq!(clock_time(count), time);
+            assert_eq!(minutes(time).unwrap(), count);
+        }
+        for bad in ["", "7:05", "24:00", "12:60", "12:3x", "+1:00", "12:00:00"] {
+            assert!(minutes(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn progress_stands_still_unless_playing_and_reports_only_jumps() {

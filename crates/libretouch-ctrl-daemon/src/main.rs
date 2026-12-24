@@ -10,6 +10,7 @@ mod coordinator;
 mod display;
 mod displayd;
 mod input;
+mod night;
 mod persistence;
 mod ports;
 mod wifi;
@@ -152,6 +153,7 @@ async fn main() -> Result<()> {
                         presets: document.presets,
                         device_name: document.device_name,
                         standby_after: document.standby_after,
+                        night: document.night,
                     },
                 )))
                 .await?;
@@ -174,6 +176,7 @@ async fn main() -> Result<()> {
                 .await?;
         }
     }
+    night::spawn(coordinator.clone());
     if config.input.enabled {
         // The mapped key count is the quickest way to spot a config that
         // parsed but bound nothing -- an empty map reads as dead buttons.

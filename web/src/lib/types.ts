@@ -17,6 +17,19 @@ export interface Power {
   standby_after_s: number;
 }
 
+export interface Night {
+  enabled: boolean;
+  /** HH:MM in the time zone. */
+  start: string;
+  end: string;
+  fade_min: number;
+  /** Percent of the usual brightness. */
+  brightness: number;
+  /** What full volume stands for, in percent. */
+  volume: number;
+  time_zone: string | null;
+}
+
 export type PlaybackStatus = 'stopped' | 'playing' | 'paused' | 'buffering';
 
 export interface Track {
@@ -115,6 +128,7 @@ export type EnrollmentState = 'pending' | 'confirmed' | 'rejected' | 'expired';
 export interface Resources {
   device: Device;
   power: Power;
+  night: Night;
   playback: Playback;
   volume: Volume;
   sound: Sound;
@@ -127,6 +141,7 @@ export interface Resources {
 export const RESOURCE_NAMES = [
   'device',
   'power',
+  'night',
   'playback',
   'volume',
   'sound',

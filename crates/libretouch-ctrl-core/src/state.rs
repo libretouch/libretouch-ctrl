@@ -342,6 +342,10 @@ pub struct DeviceState {
     /// Seconds without playback before standby, zero for never; `None` until
     /// one is set, which leaves it to the configuration.
     pub standby_after: Option<u32>,
+    pub night: crate::NightMode,
+    /// How far into the night it is, in percent; `None` until the clock was
+    /// read.
+    pub night_level: Option<u8>,
     pub confirmation: Option<ConfirmationSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
@@ -380,6 +384,8 @@ impl Default for DeviceState {
             presets: std::array::from_fn(|_| None),
             device_name: None,
             standby_after: None,
+            night: crate::NightMode::default(),
+            night_level: None,
             confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,

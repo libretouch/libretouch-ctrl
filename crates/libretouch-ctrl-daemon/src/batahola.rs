@@ -198,6 +198,7 @@ impl BataholaPort for ZbusBatahola {
                 BataholaCommand::Previous => proxy.previous().await,
                 BataholaCommand::SetVolume(volume) => proxy.set_volume(volume).await,
                 BataholaCommand::SetMuted(muted) => proxy.set_muted(muted).await,
+                BataholaCommand::SetMaxVolume(max) => proxy.set_max_volume(max).await,
                 BataholaCommand::SelectSource(source) => proxy.activate_source(&source).await,
                 BataholaCommand::ActivateSourceItem { source_id, item_id } => {
                     return load_item(proxy, source_id, item_id).await;
@@ -225,7 +226,6 @@ impl BataholaPort for ZbusBatahola {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // `Result::map_err` supplies an owned zbus error.
 /// Ask for an item, and leave it to Batahola if that takes longer than
 /// [`LOAD_WAIT`]: whether it plays shows in the status.
 async fn load_item(

@@ -47,10 +47,16 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             state.standby_after = persistent
                 .standby_after
                 .filter(|seconds| crate::is_valid_standby_after(*seconds));
+            if persistent.night.is_valid() {
+                state.night = persistent.night;
+            }
             restart_idle(&mut state, &mut effects);
             if let Some(name) = &state.device_name {
                 effects.push(Effect::ApplyDeviceName(name.clone()));
             }
+        }
+        Event::NightLevel(level) => {
+            state.night_level = Some(level.min(100));
         }
         Event::ConfirmationExpired { id } => {
             resolve_confirmation(&mut state, &id, ConfirmationOutcome::Expired, &mut effects);
@@ -321,6 +327,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         }
     }
     reconcile_idle(&mut state, policy, &mut effects);
+    follow_night(&before, &state, &mut effects);
     if !externally_equal(&before, &state) {
         state.revision = before.revision.wrapping_add(1);
         if !effects.contains(&Effect::Render) {
@@ -430,7 +437,8 @@ fn handle_command(
         command @ (Command::RequestConfirmation { .. }
         | Command::CancelConfirmation { .. }
         | Command::SetDeviceName(_)
-        | Command::SetStandbyAfter(_)) => {
+        | Command::SetStandbyAfter(_)
+        | Command::SetNightMode(_)) => {
             handle_bus_command(state, command, origin, policy, effects);
         }
         // Nothing modal to cancel; an empty source names nothing.
@@ -492,6 +500,10 @@ fn handle_bus_command(
             effects.push(persist(state));
             restart_idle(state, effects);
         }
+        Command::SetNightMode(night) if night.is_valid() && state.night != night => {
+            state.night = night;
+            effects.push(persist(state));
+        }
         _ => {}
     }
 }
@@ -517,6 +529,7 @@ fn persist(state: &DeviceState) -> Effect {
         presets: state.presets.clone(),
         device_name: state.device_name.clone(),
         standby_after: state.standby_after,
+        night: state.night.clone(),
     })
 }
 
@@ -785,6 +798,22 @@ fn arm_idle(state: &mut DeviceState, deadline: Duration, effects: &mut Vec<Effec
     });
 }
 
+/// Tell Batahola what full volume stands for when that changes, and whenever
+/// Batahola appears, because it does not keep it.
+fn follow_night(before: &DeviceState, state: &DeviceState, effects: &mut Vec<Effect>) {
+    let max_volume = |state: &DeviceState| {
+        state
+            .night_level
+            .filter(|_| state.playback.connected)
+            .map(|level| state.night.max_volume_at(level))
+    };
+    if let Some(now) = max_volume(state)
+        && max_volume(before) != Some(now)
+    {
+        effects.push(Effect::Batahola(BataholaCommand::SetMaxVolume(now)));
+    }
+}
+
 fn cancel_idle(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     state.idle_generation = state.idle_generation.wrapping_add(1);
     state.idle_armed = false;
@@ -802,6 +831,8 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.presets == right.presets
         && left.device_name == right.device_name
         && left.standby_after == right.standby_after
+        && left.night == right.night
+        && left.night_level == right.night_level
         && left.confirmation == right.confirmation
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window

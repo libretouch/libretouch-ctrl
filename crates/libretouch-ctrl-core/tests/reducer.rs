@@ -1369,3 +1369,56 @@ fn the_join_code_stays_out_of_the_log() {
     };
     assert!(!format!("{view:?}").contains("secret"));
 }
+
+#[test]
+fn the_night_sets_the_maximum_volume_whenever_batahola_needs_to_know() {
+    let maxima = |reduction: &libretouch_ctrl_core::Reduction| {
+        reduction
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Batahola(BataholaCommand::SetMaxVolume(max)) => Some(*max),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let night = libretouch_ctrl_core::NightMode {
+        enabled: true,
+        volume: 60,
+        ..Default::default()
+    };
+    let set = command(
+        active(PlaybackStatus::Playing),
+        Command::SetNightMode(night.clone()),
+        CommandOrigin::Bus,
+    );
+    assert!(maxima(&set).is_empty(), "the time is not known yet");
+    assert!(
+        set.effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(p) if p.night == night))
+    );
+
+    let half = reduce(set.state, Event::NightLevel(50), policy());
+    assert_eq!(maxima(&half), [0.8]);
+    assert!(half.effects.contains(&Effect::Render));
+
+    let playback = half.state.playback.clone();
+    let gone = PlaybackMirror {
+        connected: false,
+        ..playback.clone()
+    };
+    let gone = reduce(half.state, Event::PlaybackObserved(gone), policy());
+    assert!(maxima(&gone).is_empty());
+    let later = reduce(gone.state, Event::NightLevel(100), policy());
+    assert!(maxima(&later).is_empty());
+    let back = reduce(later.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(maxima(&back), [0.6]);
+
+    let bad = libretouch_ctrl_core::NightMode {
+        volume: 0,
+        ..night.clone()
+    };
+    let bad = command(back.state, Command::SetNightMode(bad), CommandOrigin::Bus);
+    assert_eq!(bad.state.night, night);
+}

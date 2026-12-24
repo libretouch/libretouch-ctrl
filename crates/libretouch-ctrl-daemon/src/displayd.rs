@@ -33,14 +33,18 @@ const INTERFACE: &str = "org.libretouch.Display1";
 trait Display {
     /// The direct connection that frames are sent over.
     fn connect(&self) -> zbus::Result<zbus::OwnedFd>;
+    #[zbus(property)]
+    fn set_brightness(&self, percent: u32) -> zbus::Result<()>;
 }
 
 /// The bus connection is kept with the link: the server ties the panel to it,
 /// and turns the panel off when it goes.
 #[derive(Debug)]
 struct Link {
-    _bus: Connection,
+    proxy: DisplayProxy<'static>,
     socket: UnixDatagram,
+    /// What was set over this link.
+    brightness: Option<u8>,
 }
 
 #[derive(Debug, Default)]
@@ -61,7 +65,7 @@ impl DisplaydPort {
     /// *starts*. A failure here is reported as a normal display error, so the
     /// existing reconnect-with-backoff in the display worker handles it
     /// rather than a second retry loop being invented.
-    async fn link(&mut self) -> Result<&Link, DisplayError> {
+    async fn link(&mut self) -> Result<&mut Link, DisplayError> {
         if self.link.is_none() {
             let bus = Connection::system().await.map_err(|error| {
                 DisplayError::Unavailable(format!("connect to the system bus: {error}"))
@@ -79,9 +83,13 @@ impl DisplaydPort {
                 interface = INTERFACE,
                 "display server reached"
             );
-            self.link = Some(Link { _bus: bus, socket });
+            self.link = Some(Link {
+                proxy,
+                socket,
+                brightness: None,
+            });
         }
-        Ok(self.link.as_ref().expect("link was just set"))
+        Ok(self.link.as_mut().expect("link was just set"))
     }
 
     async fn send(&mut self, message: &[u8]) -> Result<(), DisplayError> {
@@ -124,6 +132,19 @@ impl DisplayPort for DisplaydPort {
 
     async fn blank(&mut self) -> Result<(), DisplayError> {
         self.send(&due(None)).await
+    }
+
+    async fn set_brightness(&mut self, percent: u8) {
+        // Without a link the frame that follows reports it, and is tried
+        // again together with this.
+        let Ok(link) = self.link().await else { return };
+        if link.brightness == Some(percent) {
+            return;
+        }
+        link.brightness = Some(percent);
+        if let Err(error) = link.proxy.set_brightness(percent.into()).await {
+            tracing::warn!(percent, %error, "the display's brightness could not be set");
+        }
     }
 }
 

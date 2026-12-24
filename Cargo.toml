@@ -20,6 +20,8 @@ gif = { version = "0.14", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 evdev = { version = "0.13", features = ["tokio"] }
 gpiod = { version = "0.3.0", default-features = false, features = ["v2"] }
+# Night mode needs local time, and the system has no time zones.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libretouch-ctrl-core = { path = "crates/libretouch-ctrl-core" }
 libretouch-control-ipc = { path = "crates/libretouch-control-ipc" }
 http-body-util = "0.1.4"

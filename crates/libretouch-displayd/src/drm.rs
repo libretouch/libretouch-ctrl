@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use drm::buffer::{Buffer, DrmFourcc};
 use drm::control::{
@@ -47,6 +47,11 @@ pub struct Output {
     enabled: bool,
     /// The frame on the panel.
     shown: Option<Grey4Frame>,
+    /// Where the panel's contrast is set, if it can be.
+    contrast: Option<PathBuf>,
+    /// In percent, and whether the panel has it.
+    brightness: u8,
+    brightness_set: bool,
 }
 
 #[derive(Debug)]
@@ -180,6 +185,9 @@ impl Output {
             atomic,
             enabled: false,
             shown: None,
+            contrast: contrast_file(path),
+            brightness: 100,
+            brightness_set: false,
         })
     }
 
@@ -224,6 +232,38 @@ impl Output {
                 .map_err(|error| DisplayError::from_io("publish framebuffer", &error))?;
         }
         self.shown = Some(frame.clone());
+        Ok(())
+    }
+
+    pub fn brightness(&self) -> u8 {
+        self.brightness
+    }
+
+    /// Set the brightness in percent; a panel that is off gets it when it is
+    /// switched on.
+    ///
+    /// This sets the panel's contrast rather than the pixels, of which only
+    /// 16 levels exist. The driver does not guard its commands against each
+    /// other, so nothing may set the contrast while a frame is sent; nothing
+    /// does, because both happen here.
+    pub fn set_brightness(&mut self, percent: u8) -> io::Result<()> {
+        self.brightness_set &= self.brightness == percent;
+        self.brightness = percent;
+        if self.enabled {
+            self.apply_brightness()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn apply_brightness(&mut self) -> io::Result<()> {
+        if self.brightness_set {
+            return Ok(());
+        }
+        if let Some(file) = &self.contrast {
+            std::fs::write(file, contrast(self.brightness).to_string())?;
+        }
+        self.brightness_set = true;
         Ok(())
     }
 
@@ -342,6 +382,9 @@ impl Output {
                 .map_err(|error| DisplayError::from_io("legacy modeset", &error))?;
         }
         self.enabled = true;
+        if let Err(error) = self.apply_brightness() {
+            tracing::warn!(%error, "the brightness could not be set");
+        }
         Ok(())
     }
 
@@ -477,6 +520,27 @@ fn prepare_atomic(
 
 const BYTES_PER_PIXEL: usize = 4;
 
+/// The contrast at full brightness, which is also the driver's default.
+const FULL_CONTRAST: u32 = 127;
+
+/// The contrast for a brightness in percent. Squared, because the light is in
+/// proportion to the contrast, but does not look like it.
+fn contrast(percent: u8) -> u32 {
+    let percent = u32::from(percent);
+    (FULL_CONTRAST * percent * percent).div_ceil(100 * 100)
+}
+
+/// The contrast control that belongs to the same device as a DRM card.
+fn contrast_file(card: &Path) -> Option<PathBuf> {
+    let device = |class: &Path| std::fs::canonicalize(class.join("device")).ok();
+    let panel = device(&Path::new("/sys/class/drm").join(card.file_name()?))?;
+    let found = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|path| device(path).as_ref() == Some(&panel))?;
+    Some(found.join("brightness"))
+}
+
 /// Damage rectangle covering the whole panel.
 ///
 /// Every present rewrites the entire framebuffer, so there is no partial
@@ -550,4 +614,14 @@ fn plane_is_primary(card: &Card, plane: plane::Handle) -> bool {
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_contrast_rises_with_the_brightness_and_never_reaches_zero() {
+        assert_eq!([1, 10, 50, 100].map(contrast), [1, 2, 32, 127]);
+    }
 }

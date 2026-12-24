@@ -375,6 +375,25 @@ async fn power_name_and_bluetooth() {
     let (status, body) = h
         .call(
             Method::PATCH,
+            "/api/v1/night",
+            Some(json!({"enabled": true, "start": "23:30", "time_zone": "Europe/Berlin"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "enabled": true, "start": "23:30", "end": "07:00", "fade_min": 5,
+            "brightness": 30, "volume": 70, "time_zone": "Europe/Berlin",
+        })
+    );
+    let (status, _) = h
+        .call(Method::PATCH, "/api/v1/night", Some(json!({"volume": 5})))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = h
+        .call(
+            Method::PATCH,
             "/api/v1/device",
             Some(json!({"name": "Bad room"})),
         )
