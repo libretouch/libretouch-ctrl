@@ -69,6 +69,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Nothing is checked out here, so there is no web/ to run in.
+    defaults:
+      run:
+        working-directory: .
     steps:
       - uses: actions/download-artifact@v6
         with:
