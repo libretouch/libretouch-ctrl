@@ -1,29 +1,23 @@
-use std::time::Duration;
+//! What the display shows: the views, and the worker that keeps the panel up
+//! to date. [`scene`] draws the views.
+
+mod font;
+mod scene;
+mod surface;
+
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use embedded_graphics::Drawable;
-use embedded_graphics::geometry::{OriginDimensions, Point, Size};
-use embedded_graphics::mono_font::{
-    MonoTextStyle,
-    ascii::{FONT_5X8, FONT_6X10},
-};
-use embedded_graphics::pixelcolor::BinaryColor;
-use embedded_graphics::prelude::{DrawTarget, Pixel};
-use embedded_graphics::text::{Baseline, Text};
 use libretouch_ctrl_core::{
     DeviceState, EffectError, Event, OperatingMode, PlaybackStatus, WifiSetupView,
 };
-use qrcodegen::{QrCode, QrCodeEcc};
 use thiserror::Error;
 use tokio::sync::watch;
 
 use crate::config::DisplayConfig;
 use crate::coordinator::CoordinatorHandle;
-
-pub const DISPLAY_WIDTH: u32 = 128;
-pub const DISPLAY_HEIGHT: u32 = 96;
-const BYTES_PER_PIXEL: usize = 4;
-const MAX_TEXT_COLUMNS: usize = 20;
+use scene::Player;
+pub use surface::Frame;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DisplayView {
@@ -33,6 +27,7 @@ pub enum DisplayView {
     /// straight into standby and every state-driven view would be blank.
     Splash,
     Starting,
+    /// Texts are empty if there are none.
     Active {
         source: String,
         title: String,
@@ -88,22 +83,21 @@ impl DisplayView {
                 detail: reason.detail.clone(),
             };
         }
+        let playback = &state.playback;
+        let source = playback.active_source.as_deref().unwrap_or_default();
+        let text = |text: &Option<String>| text.as_deref().unwrap_or_default().trim().to_owned();
         Self::Active {
-            source: state
-                .playback
-                .active_source
-                .clone()
-                .unwrap_or_else(|| "No source".into()),
-            title: state
-                .playback
-                .metadata
-                .title
-                .clone()
-                .unwrap_or_else(|| "No title".into()),
-            artist: state.playback.metadata.artist.clone().unwrap_or_default(),
-            volume_percent: volume_percent(state.playback.volume),
-            muted: state.playback.muted,
-            status: state.playback.status,
+            source: playback
+                .available_sources
+                .get(source)
+                .filter(|name| !name.trim().is_empty())
+                .map_or(source, String::as_str)
+                .to_owned(),
+            title: text(&playback.metadata.title),
+            artist: text(&playback.metadata.artist),
+            volume_percent: volume_percent(playback.volume),
+            muted: playback.muted,
+            status: playback.status,
         }
     }
 }
@@ -114,275 +108,16 @@ fn volume_percent(volume: f64) -> u8 {
     (volume.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Frame {
-    pub width: u32,
-    pub height: u32,
-    /// XRGB8888 pixels in native little-endian byte order (B, G, R, X).
-    pub pixels: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PixelSurface {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-}
-
-impl PixelSurface {
-    #[must_use]
-    pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            pixels: vec![0; width as usize * height as usize * BYTES_PER_PIXEL],
-        }
-    }
-
-    #[must_use]
-    pub fn into_frame(self) -> Frame {
-        Frame {
-            width: self.width,
-            height: self.height,
-            pixels: self.pixels,
-        }
-    }
-}
-
-impl OriginDimensions for PixelSurface {
-    fn size(&self) -> Size {
-        Size::new(self.width, self.height)
-    }
-}
-
-impl DrawTarget for PixelSurface {
-    type Color = BinaryColor;
-    type Error = std::convert::Infallible;
-
-    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
-    where
-        I: IntoIterator<Item = Pixel<Self::Color>>,
-    {
-        for Pixel(point, color) in pixels {
-            let (Ok(x), Ok(y)) = (u32::try_from(point.x), u32::try_from(point.y)) else {
-                continue;
-            };
-            if x >= self.width || y >= self.height {
-                continue;
-            }
-            let offset = (y as usize * self.width as usize + x as usize) * BYTES_PER_PIXEL;
-            let value = if color == BinaryColor::On { 0xff } else { 0x00 };
-            self.pixels[offset..offset + 3].fill(value);
-            self.pixels[offset + 3] = 0;
-        }
-        Ok(())
-    }
-}
-
-pub trait Renderer: Send + 'static {
-    fn render(&mut self, view: &DisplayView, target: &mut PixelSurface);
-}
-
-#[derive(Debug, Default)]
-pub struct BasicRenderer;
-
-impl Renderer for BasicRenderer {
-    fn render(&mut self, view: &DisplayView, target: &mut PixelSurface) {
-        target.pixels.fill(0);
-        let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-        if let DisplayView::WifiSetup(view) = view
-            && let Some((code, caption)) = wifi_code(view)
-            && draw_code(target, code).is_ok()
-        {
-            let style = MonoTextStyle::new(&FONT_5X8, BinaryColor::On);
-            for (row, line) in caption.iter().enumerate() {
-                let point = Point::new(
-                    CAPTION_LEFT,
-                    4 + i32::try_from(row).unwrap_or_default() * 10,
-                );
-                let _ = Text::with_baseline(line, point, style, Baseline::Top).draw(target);
-            }
-            return;
-        }
-        let lines = view_lines(view);
-        for (row, line) in lines.iter().enumerate() {
-            let point = Point::new(3, 3 + i32::try_from(row).unwrap_or_default() * 14);
-            let _ = Text::with_baseline(line, point, style, Baseline::Top).draw(target);
-        }
-    }
-}
-
-/// The square at the left of the display that a code fills, and where the
-/// caption next to it starts: six columns of the small font.
-const CODE_SIZE: i32 = 96;
-const CAPTION_LEFT: i32 = 98;
-
-/// What to scan at this step, with a caption of up to nine lines.
-fn wifi_code(view: &WifiSetupView) -> Option<(&str, [&'static str; 9])> {
-    match view {
-        WifiSetupView::EasyConnect { uri } => Some((
-            uri,
-            [
-                "WI-FI", "", "Scan", "to add", "device", "", "AUX:", "other", "way",
-            ],
-        )),
-        WifiSetupView::JoinNetwork { code } => Some((
-            code,
-            [
-                "WI-FI", "", "1.Scan", "to", "join", "", "AUX:", "other", "way",
-            ],
-        )),
-        WifiSetupView::OpenApp { url } => Some((
-            url,
-            ["WI-FI", "", "2.Scan", "to", "open", "app", "", "", ""],
-        )),
-        _ => None,
-    }
-}
-
-/// Draw a QR code as large as fits, dark on a lit square: many scanners do
-/// not read inverted ones.
-fn draw_code(target: &mut PixelSurface, text: &str) -> Result<(), qrcodegen::DataTooLong> {
-    let code = QrCode::encode_text(text, QrCodeEcc::Low)?;
-    let size = code.size();
-    // Two modules of margin at least; the standard's four would halve the
-    // module size of the longer codes.
-    let scale = CODE_SIZE / (size + 4);
-    if scale == 0 {
-        return Err(qrcodegen::DataTooLong::SegmentTooLong);
-    }
-    let margin = (CODE_SIZE - size * scale) / 2;
-    let pixels = (0..CODE_SIZE * CODE_SIZE).map(|index| {
-        let (x, y) = (index % CODE_SIZE, index / CODE_SIZE);
-        let dark = code.get_module(
-            (x - margin).div_euclid(scale),
-            (y - margin).div_euclid(scale),
-        );
-        Pixel(Point::new(x, y), BinaryColor::from(!dark))
-    });
-    let _ = target.draw_iter(pixels);
-    Ok(())
-}
-
-fn view_lines(view: &DisplayView) -> Vec<String> {
-    match view {
-        // The version is here because this frame is the one thing guaranteed
-        // to be drawn: if you can read it, the SPI panel, DRM device, mode
-        // set and renderer all work, and you know which build is running
-        // without shell access.
-        DisplayView::Splash => vec![
-            "libretouch".into(),
-            String::new(),
-            format!("v{}", env!("CARGO_PKG_VERSION")),
-        ],
-        DisplayView::Starting => vec!["libretouch".into(), "Starting...".into()],
-        DisplayView::Standby => Vec::new(),
-        DisplayView::BluetoothPairing { passkey } => vec![
-            "BLUETOOTH PAIR".into(),
-            String::new(),
-            format!("CODE {passkey}"),
-            String::new(),
-            "Confirm on phone".into(),
-        ],
-        DisplayView::Confirm { name, code } => vec![
-            "CONNECT".into(),
-            name.chars().take(16).collect(),
-            format!("CODE {code}"),
-            String::new(),
-            "AUX: allow".into(),
-            "POWER: deny".into(),
-        ],
-        DisplayView::WifiSetup(view) => {
-            let (text, detail) = match view {
-                WifiSetupView::Connecting => ("Connecting...", ""),
-                WifiSetupView::Connected { ssid } => ("Connected to", ssid.as_str()),
-                WifiSetupView::Failed { reason } => ("Failed", reason.as_str()),
-                _ => ("Starting...", ""),
-            };
-            vec![
-                "WI-FI SETUP".into(),
-                String::new(),
-                text.into(),
-                ellipsize(detail, MAX_TEXT_COLUMNS),
-            ]
-        }
-        DisplayView::BluetoothPairingReady => vec![
-            "BLUETOOTH PAIR".into(),
-            String::new(),
-            "Ready to pair".into(),
-            String::new(),
-            "60 seconds".into(),
-        ],
-        DisplayView::Active {
-            source,
-            title,
-            artist,
-            volume_percent,
-            muted,
-            status,
-        } => {
-            let marker = match status {
-                PlaybackStatus::Playing => '>',
-                PlaybackStatus::Paused => '|',
-                PlaybackStatus::Buffering => '~',
-                PlaybackStatus::Stopped => 'o',
-            };
-            let volume = if *muted {
-                "MUTE".into()
-            } else {
-                format!("VOL {volume_percent:3}%")
-            };
-            vec![
-                ellipsize(&format!("{marker} {source}"), MAX_TEXT_COLUMNS),
-                ellipsize(title, MAX_TEXT_COLUMNS),
-                ellipsize(artist, MAX_TEXT_COLUMNS),
-                volume,
-            ]
-        }
-        DisplayView::Degraded { subsystem, detail } => vec![
-            "DEGRADED".into(),
-            ellipsize(subsystem, MAX_TEXT_COLUMNS),
-            ellipsize(detail, MAX_TEXT_COLUMNS),
-        ],
-    }
-}
-
-fn ellipsize(value: &str, columns: usize) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii() && !character.is_ascii_control() {
-                character
-            } else {
-                '?'
-            }
-        })
-        .collect();
-    if sanitized.chars().count() <= columns {
-        return sanitized;
-    }
-    sanitized
-        .chars()
-        .take(columns.saturating_sub(3))
-        .chain("...".chars())
-        .collect()
-}
-
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum DisplayError {
     #[error("display unavailable: {0}")]
     Unavailable(String),
-    #[error("unsupported display: {0}")]
-    Unsupported(String),
 }
 
 fn effect_error(error: &DisplayError) -> EffectError {
-    let code = match error {
-        DisplayError::Unavailable(_) => "unavailable",
-        DisplayError::Unsupported(_) => "unsupported",
-    };
+    let DisplayError::Unavailable(_) = error;
     EffectError {
-        code: code.into(),
+        code: "unavailable".into(),
         detail: error.to_string(),
     }
 }
@@ -425,7 +160,6 @@ pub fn spawn(
     let port: Box<dyn DisplayPort> = Box::new(crate::displayd::DisplaydPort::new());
     tokio::spawn(run_worker(
         port,
-        BasicRenderer,
         receiver,
         coordinator,
         Duration::from_millis(config.reconnect_initial_milliseconds),
@@ -434,23 +168,38 @@ pub fn spawn(
     ))
 }
 
-async fn run_worker<R: Renderer>(
+/// Play the picture's own changes until one cannot be shown. Never returns
+/// while nothing is on the panel.
+///
+/// It can be dropped at any point: a frame depends only on the view and the
+/// time.
+async fn animate(port: &mut dyn DisplayPort, player: &Player, shown: bool) -> Option<()> {
+    let mut now = Instant::now();
+    while shown && let Some(change) = player.next_change(now) {
+        tokio::time::sleep_until(change.into()).await;
+        now = Instant::now();
+        if port.show(player.frame(now)).await.is_err() {
+            return Some(());
+        }
+    }
+    std::future::pending().await
+}
+
+async fn run_worker(
     mut port: Box<dyn DisplayPort>,
-    mut renderer: R,
     mut receiver: watch::Receiver<Option<DeviceState>>,
     coordinator: CoordinatorHandle,
     initial_backoff: Duration,
     max_backoff: Duration,
     splash: Duration,
 ) {
+    let mut player = Player::new(DisplayView::Splash, Instant::now());
     // Drawn before the state loop is entered, so it does not compete with a
     // state frame and cannot be pre-empted by one arriving early.  Failure is
     // logged and otherwise ignored: a broken splash must not stop the device
     // from working.
     if !splash.is_zero() {
-        let mut surface = PixelSurface::new(DISPLAY_WIDTH, DISPLAY_HEIGHT);
-        renderer.render(&DisplayView::Splash, &mut surface);
-        match port.show(surface.into_frame()).await {
+        match port.show(player.frame(Instant::now())).await {
             Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
             // Warn, not error: on a device built without an OLED the display
             // server exits at boot and every present fails for the life of the
@@ -472,9 +221,20 @@ async fn run_worker<R: Renderer>(
     // display-less device logs one every `max_backoff` for as long as it is
     // powered on, which buries everything else in the journal.
     let mut failing = false;
-    while receiver.changed().await.is_ok() {
-        let mut pending = receiver.borrow_and_update().clone();
+    // The state on the panel, once there is one: only then does it move.
+    let mut shown: Option<DeviceState> = None;
+    loop {
+        let mut pending = tokio::select! {
+            changed = receiver.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                receiver.borrow_and_update().clone()
+            }
+            Some(()) = animate(port.as_mut(), &player, shown.is_some()) => shown.take(),
+        };
         while let Some(state) = pending.take() {
+            shown = None;
             let revision = state.revision;
             let view = DisplayView::from_state(&state);
             let blank = matches!(view, DisplayView::Standby);
@@ -482,12 +242,12 @@ async fn run_worker<R: Renderer>(
             // supposed to look like a dead screen.  Logged so the two cases
             // can be told apart from the journal alone.
             tracing::debug!(revision, blank, ?view, "presenting");
+            let now = Instant::now();
+            player.set_view(view, now);
             let result = if blank {
                 port.blank().await
             } else {
-                let mut surface = PixelSurface::new(DISPLAY_WIDTH, DISPLAY_HEIGHT);
-                renderer.render(&view, &mut surface);
-                port.show(surface.into_frame()).await
+                port.show(player.frame(now)).await
             };
             let failed = result.is_err();
             if let Err(error) = &result {
@@ -520,6 +280,7 @@ async fn run_worker<R: Renderer>(
                     failing = false;
                 }
                 backoff = initial_backoff;
+                shown = Some(state);
                 break;
             }
 
@@ -557,107 +318,14 @@ mod tests {
     use super::*;
     use crate::ports::NoopPorts;
 
-    fn hash(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    }
-
-    fn render(view: &DisplayView) -> Frame {
-        let mut renderer = BasicRenderer;
-        let mut surface = PixelSurface::new(DISPLAY_WIDTH, DISPLAY_HEIGHT);
-        renderer.render(view, &mut surface);
-        surface.into_frame()
-    }
-
     #[test]
-    fn golden_views_are_stable() {
-        let views = [
-            DisplayView::Starting,
-            DisplayView::Active {
-                source: "Cast".into(),
-                title: "A deterministic title".into(),
-                artist: "Artist".into(),
-                volume_percent: 42,
-                muted: false,
-                status: PlaybackStatus::Playing,
-            },
-            DisplayView::Standby,
-            DisplayView::Degraded {
-                subsystem: "Batahola".into(),
-                detail: "service unavailable".into(),
-            },
-        ];
-        let hashes: Vec<_> = views
-            .into_iter()
-            .map(|view| hash(&render(&view).pixels))
-            .collect();
-        assert_eq!(
-            hashes,
-            vec![
-                3_263_421_295_143_424_444,
-                3_292_056_808_611_565_813,
-                7_548_049_075_649_717_029,
-                2_598_126_538_634_084_613,
-            ]
-        );
-    }
-
-    #[test]
-    fn wifi_codes_can_be_scanned_off_the_display() {
-        let uri = "DPP:C:81/6;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAC\
-                   uXsrbJKkbVFzN2vzMCqGMZN6cYJ6dJ3nUqYV9k3l0rY=;;";
-        for (view, text) in [
-            (WifiSetupView::EasyConnect { uri: uri.into() }, uri),
-            (
-                WifiSetupView::JoinNetwork {
-                    code: "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;".into(),
-                },
-                "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;",
-            ),
-            (
-                WifiSetupView::OpenApp {
-                    url: "https://192.168.234.1".into(),
-                },
-                "https://192.168.234.1",
-            ),
-        ] {
-            let frame = render(&DisplayView::WifiSetup(view));
-            // A camera's view: enlarged, with the dark surroundings.
-            let (zoom, border) = (4, 40);
-            let width = DISPLAY_WIDTH as usize;
-            let mut image = rqrr::PreparedImage::prepare_from_greyscale(
-                width * zoom + 2 * border,
-                DISPLAY_HEIGHT as usize * zoom + 2 * border,
-                |x, y| {
-                    let (Some(x), Some(y)) = (x.checked_sub(border), y.checked_sub(border)) else {
-                        return 0;
-                    };
-                    let (x, y) = (x / zoom, y / zoom);
-                    if x >= width || y >= DISPLAY_HEIGHT as usize {
-                        return 0;
-                    }
-                    frame.pixels[(y * width + x) * BYTES_PER_PIXEL]
-                },
-            );
-            let grids = image.detect_grids();
-            assert_eq!(grids.len(), 1, "{text}");
-            assert_eq!(grids[0].decode().unwrap().1, text);
-        }
-    }
-
-    #[test]
-    fn view_normalizes_unicode_ellipsis_empty_metadata_and_volume() {
-        assert_eq!(ellipsize("café", 20), "caf?");
-        assert_eq!(
-            ellipsize("123456789012345678901", 20),
-            "12345678901234567..."
-        );
+    fn a_view_takes_the_most_urgent_part_of_the_state() {
         let mut state = DeviceState {
             operating_mode: OperatingMode::Active,
             playback: PlaybackMirror {
                 connected: true,
                 volume: 2.0,
+                active_source: Some("radio".into()),
                 metadata: TrackMetadata::default(),
                 ..PlaybackMirror::default()
             },
@@ -665,8 +333,16 @@ mod tests {
         };
         assert!(matches!(
             DisplayView::from_state(&state),
-            DisplayView::Active { volume_percent: 100, title, artist, .. }
-                if title == "No title" && artist.is_empty()
+            DisplayView::Active { volume_percent: 100, source, title, artist, .. }
+                if source == "radio" && title.is_empty() && artist.is_empty()
+        ));
+        state
+            .playback
+            .available_sources
+            .insert("radio".into(), "Internet Radio".into());
+        assert!(matches!(
+            DisplayView::from_state(&state),
+            DisplayView::Active { source, .. } if source == "Internet Radio"
         ));
         state
             .degraded
@@ -675,36 +351,32 @@ mod tests {
             DisplayView::from_state(&state),
             DisplayView::Degraded { subsystem, .. } if subsystem == "Amplifier"
         ));
+        state.bluetooth_pairing_window = Some(libretouch_ctrl_core::OperationId(11));
+        assert_eq!(
+            DisplayView::from_state(&state),
+            DisplayView::BluetoothPairingReady
+        );
+        state.bluetooth_pairing = Some(libretouch_ctrl_core::BluetoothPairingSession {
+            operation: libretouch_ctrl_core::OperationId(10),
+            passkey: libretouch_ctrl_core::PairingCode::new("654321".into()).unwrap(),
+        });
+        assert_eq!(
+            DisplayView::from_state(&state),
+            DisplayView::BluetoothPairing {
+                passkey: "654321".into()
+            }
+        );
         state.confirmation = Some(libretouch_ctrl_core::ConfirmationSession {
             id: "e".into(),
             name: "Kitchen laptop".into(),
             code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
         });
         assert_eq!(
-            view_lines(&DisplayView::from_state(&state)),
-            vec![
-                "CONNECT",
-                "Kitchen laptop",
-                "CODE 123456",
-                "",
-                "AUX: allow",
-                "POWER: deny"
-            ]
-        );
-        state.confirmation = None;
-        state.bluetooth_pairing = Some(libretouch_ctrl_core::BluetoothPairingSession {
-            operation: libretouch_ctrl_core::OperationId(10),
-            passkey: libretouch_ctrl_core::PairingCode::new("654321".into()).unwrap(),
-        });
-        state.bluetooth_pairing_window = Some(libretouch_ctrl_core::OperationId(11));
-        assert_eq!(
-            view_lines(&DisplayView::from_state(&state)),
-            vec!["BLUETOOTH PAIR", "", "CODE 654321", "", "Confirm on phone"]
-        );
-        state.bluetooth_pairing = None;
-        assert_eq!(
-            view_lines(&DisplayView::from_state(&state)),
-            vec!["BLUETOOTH PAIR", "", "Ready to pair", "", "60 seconds"]
+            DisplayView::from_state(&state),
+            DisplayView::Confirm {
+                name: "Kitchen laptop".into(),
+                code: "123456".into()
+            }
         );
     }
 
@@ -744,7 +416,6 @@ mod tests {
         );
         let worker = tokio::spawn(run_worker(
             Box::new(fake),
-            BasicRenderer,
             receiver,
             coordinator.clone(),
             Duration::from_millis(1),
@@ -787,7 +458,6 @@ mod tests {
         );
         let worker = tokio::spawn(run_worker(
             Box::new(fake),
-            BasicRenderer,
             receiver,
             coordinator.clone(),
             Duration::from_millis(1),
@@ -838,7 +508,6 @@ mod tests {
         );
         let worker = tokio::spawn(run_worker(
             Box::new(fake),
-            BasicRenderer,
             receiver,
             coordinator.clone(),
             Duration::from_millis(1),
@@ -862,6 +531,52 @@ mod tests {
         })
         .await
         .expect("display did not retry after connector loss");
+
+        drop(queue);
+        worker.await.unwrap();
+        coordinator.shutdown().await.unwrap();
+        coordinator_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_long_title_moves_and_a_lost_display_gets_the_state_again() {
+        let fake = FakeDisplay::default();
+        // The state, one step of the title, and a step that fails.
+        fake.results.lock().unwrap().extend([
+            Ok(()),
+            Ok(()),
+            Err(DisplayError::Unavailable("server gone".into())),
+        ]);
+        let observed = fake.clone();
+        let (queue, receiver) = DisplayQueue::new();
+        let (coordinator, coordinator_task) = crate::coordinator::spawn(
+            16,
+            libretouch_ctrl_core::Policy::default(),
+            Arc::new(NoopPorts),
+        );
+        let worker = tokio::spawn(run_worker(
+            Box::new(fake),
+            receiver,
+            coordinator.clone(),
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::ZERO,
+        ));
+        let mut state = DeviceState {
+            revision: 1,
+            operating_mode: OperatingMode::Active,
+            ..DeviceState::default()
+        };
+        state.playback.metadata.title = Some("A title that is far too long".into());
+        queue.enqueue(state);
+        tokio::time::sleep(Duration::from_millis(1900)).await;
+        {
+            let frames = observed.frames.lock().unwrap();
+            assert!((5..=13).contains(&frames.len()), "{}", frames.len());
+            assert_ne!(frames[0], frames[1]);
+            // The retry may come before the next step is due.
+            assert_ne!(frames[3], frames[frames.len() - 1]);
+        }
 
         drop(queue);
         worker.await.unwrap();

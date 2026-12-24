@@ -365,7 +365,7 @@ async fn connect_generation(
     {}
     while let Some(Some(signal)) = sources.next().now_or_never() {
         let args = signal.args().map_err(|_| PortError::Protocol)?;
-        snapshot.playback.available_sources = source_ids(args.sources());
+        snapshot.playback.available_sources = source_names(args.sources());
     }
 
     *current.write().await = Some(Current {
@@ -431,7 +431,7 @@ async fn connect_generation(
             signal = sources.next() => {
                 let signal = signal.ok_or(PortError::Unavailable)?;
                 let args = signal.args().map_err(|_| PortError::Protocol)?;
-                snapshot.playback.available_sources = source_ids(args.sources());
+                snapshot.playback.available_sources = source_names(args.sources());
                 true
             }
             signal = position.next() => {
@@ -500,7 +500,7 @@ async fn read_snapshot(
             suspended,
             status: decode_status(status),
             active_source: nonempty(source),
-            available_sources: source_ids(&sources),
+            available_sources: source_names(&sources),
             volume: normalize_volume(volume),
             muted,
             metadata: decode_metadata(&metadata_map),
@@ -509,14 +509,14 @@ async fn read_snapshot(
     })
 }
 
-fn source_ids(sources: &[batahola_bus::SourceDescriptor]) -> std::collections::BTreeSet<String> {
+fn source_names(
+    sources: &[batahola_bus::SourceDescriptor],
+) -> std::collections::BTreeMap<String, String> {
     sources
         .iter()
-        .map(|source| source.id.trim())
-        .filter(|source| {
-            !source.is_empty() && source.len() <= libretouch_ctrl_core::MAX_IDENTIFIER_BYTES
-        })
-        .map(str::to_owned)
+        .map(|source| (source.id.trim(), source.display_name.trim()))
+        .filter(|(id, _)| !id.is_empty() && id.len() <= libretouch_ctrl_core::MAX_IDENTIFIER_BYTES)
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
         .collect()
 }
 

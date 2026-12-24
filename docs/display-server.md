@@ -68,8 +68,12 @@ DRM, and the driver converts it straight back down. That conversion lives in
 one function, `Grey4Frame::to_xrgb8888`. Teaching `ssd130x` to accept R4
 directly would delete that function and change nothing else — no client, and
 no part of this contract, would notice. It is not worth a carried kernel patch
-for a status display that updates a few times a second; revisit it if the
-panel ever shows genuinely animated content.
+so far: the panel is animated only while a long title scrolls, which ends after
+two rounds.
+
+Both sides handle the payload as one block of bytes (`serde_bytes`). As a plain
+`Vec<u8>` it would be written and read byte by byte, which costs more than
+drawing the frame.
 
 ## Phases
 
@@ -154,8 +158,9 @@ path of any command.
 ## Client side
 
 `libretouch-ctrl` reaches the server through `displayd.rs`, which implements
-the same `DisplayPort` trait the DRM code used to. `DisplayView`,
-`BasicRenderer` and `view_lines` are untouched — only the transport changed.
+the `DisplayPort` trait. `display.rs` turns the state into a `DisplayView`, and
+`display/scene.rs` draws it. A long title is drawn once, as a strip; a scrolling
+step copies the part in sight.
 
 The connection is made lazily and the proxy is dropped on any error, so the
 display worker's existing reconnect-with-backoff covers a server restart

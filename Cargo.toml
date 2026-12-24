@@ -17,7 +17,6 @@ clap = { version = "4.6", features = ["derive", "env"] }
 drm = "0.15.0"
 # Boot animation decoding. Pure Rust, no C decoder to cross-compile.
 gif = { version = "0.14", default-features = false, features = ["std"] }
-embedded-graphics = "0.8.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 evdev = { version = "0.13", features = ["tokio"] }
 gpiod = { version = "0.3.0", default-features = false, features = ["v2"] }
@@ -32,6 +31,7 @@ rand = "0.10.2"
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.43", default-features = false, features = ["logging", "aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
+serde_bytes = "0.11"
 serde_json = "1.0.151"
 serde_path_to_error = "0.1"
 sha2 = "0.10.9"
@@ -43,7 +43,7 @@ toml = "1.1"
 tower = { version = "0.5.3", features = ["limit", "timeout", "util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy", "service"] }
+zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy", "service", "serde_bytes"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

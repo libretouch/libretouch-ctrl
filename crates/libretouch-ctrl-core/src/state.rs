@@ -55,7 +55,8 @@ pub struct PlaybackMirror {
     pub suspended: bool,
     pub status: PlaybackStatus,
     pub active_source: Option<String>,
-    pub available_sources: std::collections::BTreeSet<String>,
+    /// The name of every source, by its id.
+    pub available_sources: std::collections::BTreeMap<String, String>,
     pub volume: f64,
     pub muted: bool,
     pub metadata: TrackMetadata,
@@ -74,7 +75,7 @@ impl PlaybackMirror {
             .take()
             .filter(|source| !source.trim().is_empty());
         self.available_sources
-            .retain(|source| !source.trim().is_empty());
+            .retain(|source, _| !source.trim().is_empty());
     }
 }
 
