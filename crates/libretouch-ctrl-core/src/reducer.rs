@@ -382,12 +382,7 @@ fn handle_command(
             }
         }
         Command::AdjustVolume(direction) => {
-            let delta = if direction == VolumeDirection::Up {
-                policy.volume_step
-            } else {
-                -policy.volume_step
-            };
-            let volume = (state.playback.volume + delta).clamp(0.0, 1.0);
+            let volume = next_volume(state.playback.volume, direction, policy.volume_step);
             state.playback.volume = volume;
             state.pending_volume = Some((state.playback.active_source.clone(), volume));
             effects.push(Effect::Batahola(BataholaCommand::SetVolume(volume)));
@@ -499,6 +494,22 @@ fn handle_bus_command(
         }
         _ => {}
     }
+}
+
+/// The next multiple of `step` above or below `volume`, so that a volume set
+/// elsewhere to a value in between comes back onto the steps.
+///
+/// Players round the volume to their own scale and report 0.299 for 0.3. What
+/// shows as a multiple in whole percent therefore counts as one.
+fn next_volume(volume: f64, direction: VolumeDirection, step: f64) -> f64 {
+    let steps = volume / step;
+    let tolerance = (0.005 / step).min(0.5);
+    let target = match direction {
+        VolumeDirection::Up => (steps + tolerance).floor() + 1.0,
+        VolumeDirection::Down => (steps - tolerance).ceil() - 1.0,
+    };
+    // Without the rounding, 7 × 0.1 is slightly more than 0.7.
+    ((target * step * 1e6).round() / 1e6).clamp(0.0, 1.0)
 }
 
 fn persist(state: &DeviceState) -> Effect {

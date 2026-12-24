@@ -917,6 +917,48 @@ fn repeated_volume_adjustments_accumulate_before_io_completes() {
 }
 
 #[test]
+fn volume_keys_move_to_the_next_multiple_of_the_step() {
+    use libretouch_ctrl_core::VolumeDirection::{Down, Up};
+    let policy = Policy {
+        volume_step: 0.05,
+        ..policy()
+    };
+    for (volume, direction, expected) in [
+        (0.32, Up, 0.35),
+        (0.32, Down, 0.3),
+        (0.34, Up, 0.35),
+        (0.3, Up, 0.35),
+        (0.3, Down, 0.25),
+        // 30 % as a player with 127 volume steps reports it.
+        (38.0 / 127.0, Up, 0.35),
+        (38.0 / 127.0, Down, 0.25),
+        (0.03, Down, 0.0),
+        (0.0, Down, 0.0),
+        (0.98, Up, 1.0),
+        (1.0, Up, 1.0),
+        (1.0, Down, 0.95),
+    ] {
+        let mut state = active(PlaybackStatus::Playing);
+        state.playback.volume = volume;
+        let result = reduce(
+            state,
+            Event::Command {
+                origin: CommandOrigin::Keypad,
+                command: Command::AdjustVolume(direction),
+            },
+            policy,
+        );
+        assert!(
+            result
+                .effects
+                .contains(&Effect::Batahola(BataholaCommand::SetVolume(expected))),
+            "{volume} {direction:?}: {:?}",
+            result.effects
+        );
+    }
+}
+
+#[test]
 fn stale_volume_reflections_do_not_overwrite_the_newest_local_target() {
     let first = command(
         active(PlaybackStatus::Playing),

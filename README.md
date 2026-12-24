@@ -109,6 +109,9 @@ button presses enter the coordinator's normal command path. The two feedback
 keys are recognized as physical activity but remain reserved until Batahola
 defines a corresponding rating command.
 
+The volume keys move to the next multiple of `volume_step` (5 % by default): from
+32 %, up leads to 35 % and down to 30 %.
+
 The power button switches the devices between standby and active mode. On
 switching to standby mode, playback is paused in the audio player.
 On switching to active mode by pressing the power button, playback is resumed.
