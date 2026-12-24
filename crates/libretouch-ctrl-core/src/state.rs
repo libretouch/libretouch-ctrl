@@ -141,7 +141,6 @@ pub enum Subsystem {
     AmplifierFault,
     Display,
     Persistence,
-    Api,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -185,19 +184,99 @@ fn default_pairing_code() -> PairingCode {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ApiPairingSession {
-    pub operation: OperationId,
-    #[serde(skip_serializing, default = "default_pairing_code")]
-    pub code: PairingCode,
-    pub certificate_fingerprint: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BluetoothPairingSession {
     pub operation: OperationId,
     #[serde(skip_serializing, default = "default_pairing_code")]
     pub passkey: PairingCode,
 }
+
+/// How a phone hands over the Wi-Fi credentials.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WifiSetupMethod {
+    /// Wi-Fi Easy Connect: the phone scans the device's public key and sends
+    /// the credentials encrypted to it.
+    EasyConnect,
+    /// The device opens a network of its own, with a password made for the
+    /// occasion, and the phone uses the browser app there.
+    Network,
+}
+
+/// What the display shows while Wi-Fi is being set up.
+#[derive(Clone, Eq, PartialEq)]
+pub enum WifiSetupView {
+    Starting,
+    /// The Easy Connect code.
+    EasyConnect {
+        uri: String,
+    },
+    /// The code that joins the setup network; it carries the password.
+    JoinNetwork {
+        code: String,
+    },
+    /// A phone has joined: the address of the browser app.
+    OpenApp {
+        url: String,
+    },
+    Connecting,
+    Connected {
+        ssid: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl std::fmt::Debug for WifiSetupView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The join code contains the password.
+        formatter.write_str(match self {
+            Self::Starting => "Starting",
+            Self::EasyConnect { .. } => "EasyConnect",
+            Self::JoinNetwork { .. } => "JoinNetwork([REDACTED])",
+            Self::OpenApp { .. } => "OpenApp",
+            Self::Connecting => "Connecting",
+            Self::Connected { .. } => "Connected",
+            Self::Failed { .. } => "Failed",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WifiSetupSession {
+    pub operation: OperationId,
+    pub method: WifiSetupMethod,
+    pub view: WifiSetupView,
+}
+
+/// A request waiting for the person at the device; see
+/// [`crate::Command::RequestConfirmation`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmationSession {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing, default = "default_pairing_code")]
+    pub code: PairingCode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ConfirmationOutcome {
+    Confirmed,
+    Rejected,
+    Expired,
+}
+
+impl ConfirmationOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+pub const MAX_DEVICE_NAME_BYTES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
@@ -208,11 +287,15 @@ pub struct DeviceState {
     pub amplifier_fault_asserted: bool,
     pub display: DisplayState,
     pub presets: [Option<Preset>; 6],
-    pub pairing: Option<ApiPairingSession>,
+    /// The user-visible name; `None` until one is set.
+    pub device_name: Option<String>,
+    pub confirmation: Option<ConfirmationSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing_window: Option<OperationId>,
+    #[serde(skip)]
+    pub wifi_setup: Option<WifiSetupSession>,
     pub degraded: BTreeMap<Subsystem, DegradedReason>,
     pub idle_generation: u64,
     pub idle_armed: bool,
@@ -242,9 +325,11 @@ impl Default for DeviceState {
             amplifier_fault_asserted: false,
             display: DisplayState::Unknown,
             presets: std::array::from_fn(|_| None),
-            pairing: None,
+            device_name: None,
+            confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,
+            wifi_setup: None,
             degraded: BTreeMap::new(),
             idle_generation: 0,
             idle_armed: false,

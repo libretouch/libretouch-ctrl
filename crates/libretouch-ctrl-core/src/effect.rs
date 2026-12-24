@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{OperationId, Preset};
+use crate::{ConfirmationOutcome, OperationId, Preset, WifiSetupMethod};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BataholaCommand {
@@ -21,6 +21,8 @@ pub enum BataholaCommand {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PersistentState {
     pub presets: [Option<Preset>; 6],
+    #[serde(default)]
+    pub device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,12 +42,6 @@ pub enum Effect {
     },
     Render,
     Persist(PersistentState),
-    OpenApiPairing {
-        operation: OperationId,
-    },
-    CloseApiPairing {
-        operation: OperationId,
-    },
     OpenBluetoothPairing {
         operation: OperationId,
         duration: Duration,
@@ -53,4 +49,24 @@ pub enum Effect {
     CloseBluetoothPairing {
         operation: OperationId,
     },
+    /// Start setting up Wi-Fi by `method`, ending any other setup.
+    StartWifiSetup {
+        operation: OperationId,
+        method: WifiSetupMethod,
+    },
+    StopWifiSetup {
+        operation: OperationId,
+    },
+    /// Report a confirmation's outcome after `deadline` unless it resolved
+    /// before; owned by the coordinator, like the idle timer.
+    ArmConfirmationTimer {
+        id: String,
+        deadline: Duration,
+    },
+    ConfirmationResolved {
+        id: String,
+        outcome: ConfirmationOutcome,
+    },
+    /// The device name changed: the Bluetooth alias follows it.
+    ApplyDeviceName(String),
 }

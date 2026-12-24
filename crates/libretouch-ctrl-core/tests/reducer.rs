@@ -3,7 +3,8 @@ use std::time::Duration;
 use libretouch_ctrl_core::{
     AdapterStatus, AmplifierState, BataholaCommand, Command, CommandOrigin, DegradedReason,
     DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode, OperationId,
-    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause, reduce,
+    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause,
+    WifiSetupMethod, WifiSetupView, reduce,
 };
 
 fn policy() -> Policy {
@@ -11,6 +12,7 @@ fn policy() -> Policy {
         idle_timeout: Duration::from_secs(30),
         volume_step: 0.1,
         bluetooth_pairing_window: Duration::from_mins(1),
+        confirmation_window: Duration::from_mins(1),
     }
 }
 
@@ -881,137 +883,6 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
     );
 }
 
-#[test]
-fn network_clients_cannot_open_a_physical_pairing_window() {
-    let result = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Api {
-            client_id: "owner".into(),
-        },
-    );
-    assert!(result.state.pairing.is_none());
-    assert!(result.effects.is_empty());
-
-    let physical = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Keypad,
-    );
-    assert!(physical.state.pairing.is_some());
-    assert!(
-        physical
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::OpenApiPairing { .. }))
-    );
-}
-
-#[test]
-fn foreground_cancel_closes_the_exact_pairing_operation() {
-    let opened = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Keypad,
-    );
-    let operation = opened.state.pairing.as_ref().unwrap().operation;
-    let cancelled = command(
-        opened.state,
-        Command::CancelForeground,
-        CommandOrigin::Keypad,
-    );
-    assert!(cancelled.state.pairing.is_none());
-    assert!(
-        cancelled
-            .effects
-            .contains(&Effect::CloseApiPairing { operation })
-    );
-}
-
-#[test]
-fn physical_non_power_key_cancels_pairing_without_running_its_action() {
-    let opened = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Keypad,
-    );
-    let operation = opened.state.pairing.as_ref().unwrap().operation;
-    let cancelled = command(
-        opened.state,
-        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
-        CommandOrigin::Ir,
-    );
-
-    assert!(cancelled.state.pairing.is_none());
-    assert!(
-        cancelled
-            .effects
-            .contains(&Effect::CloseApiPairing { operation })
-    );
-    assert!(
-        !cancelled
-            .effects
-            .iter()
-            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))) })
-    );
-}
-
-#[test]
-fn physical_power_key_closes_pairing_and_still_enters_standby() {
-    let opened = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Keypad,
-    );
-    let pairing_operation = opened.state.pairing.as_ref().unwrap().operation;
-    let powered = command(opened.state, Command::TogglePower, CommandOrigin::Keypad);
-
-    assert!(powered.state.pairing.is_none());
-    assert!(matches!(
-        powered.state.operating_mode,
-        OperatingMode::EnteringStandby { .. }
-    ));
-    assert!(powered.effects.contains(&Effect::CloseApiPairing {
-        operation: pairing_operation
-    }));
-    assert!(
-        powered
-            .effects
-            .iter()
-            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::Suspend { .. })) })
-    );
-}
-
-#[test]
-fn api_command_does_not_dismiss_physical_pairing_window() {
-    let opened = command(
-        active(PlaybackStatus::Stopped),
-        Command::BeginApiPairing,
-        CommandOrigin::Keypad,
-    );
-    let adjusted = command(
-        opened.state,
-        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
-        CommandOrigin::Api {
-            client_id: "owner".into(),
-        },
-    );
-
-    assert!(adjusted.state.pairing.is_some());
-    assert!(
-        adjusted
-            .effects
-            .iter()
-            .any(|effect| { matches!(effect, Effect::Batahola(BataholaCommand::SetVolume(_))) })
-    );
-}
-
-// --- Shutdown -----------------------------------------------------------
-//
-// Stopping the daemon must not cut audio off with the amplifier still on:
-// Batahola fades the source into pause, and only then does the amplifier go
-// to standby.
-
 fn amplifier_standby_requested(result: &libretouch_ctrl_core::Reduction) -> bool {
     result
         .effects
@@ -1107,4 +978,252 @@ fn nothing_wakes_a_device_that_is_shutting_down() {
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
     let result = reduce(result.state, Event::SourcePluginActivated, policy());
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+}
+
+fn request(state: DeviceState, id: &str) -> libretouch_ctrl_core::Reduction {
+    command(
+        state,
+        Command::RequestConfirmation {
+            id: id.into(),
+            name: "Phone".into(),
+            code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
+        },
+        CommandOrigin::Bus,
+    )
+}
+
+fn resolved(effects: &[Effect]) -> Option<(String, libretouch_ctrl_core::ConfirmationOutcome)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::ConfirmationResolved { id, outcome } => Some((id.clone(), *outcome)),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_source_key_confirms_a_pending_request_instead_of_switching_source() {
+    let requested = request(active(PlaybackStatus::Playing), "e1");
+    assert!(requested.state.confirmation.is_some());
+    assert!(requested.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::ArmConfirmationTimer { id, .. } if id == "e1"
+    )));
+    let answered = command(
+        requested.state,
+        Command::SelectSource("aux".into()),
+        CommandOrigin::Keypad,
+    );
+    assert!(answered.state.confirmation.is_none());
+    assert_eq!(
+        resolved(&answered.effects),
+        Some((
+            "e1".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Confirmed
+        ))
+    );
+    assert!(
+        !answered
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(_)))
+    );
+}
+
+#[test]
+fn the_power_key_rejects_and_does_not_enter_standby() {
+    let requested = request(active(PlaybackStatus::Playing), "e2");
+    let answered = command(requested.state, Command::TogglePower, CommandOrigin::Keypad);
+    assert_eq!(
+        resolved(&answered.effects),
+        Some((
+            "e2".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Rejected
+        ))
+    );
+    assert_eq!(answered.state.operating_mode, OperatingMode::Active);
+}
+
+#[test]
+fn volume_keeps_working_and_a_remote_cannot_confirm() {
+    let requested = request(active(PlaybackStatus::Playing), "e3");
+    let volume = command(
+        requested.state,
+        Command::AdjustVolume(libretouch_ctrl_core::VolumeDirection::Up),
+        CommandOrigin::Keypad,
+    );
+    assert!(volume.state.confirmation.is_some());
+    let remote = command(
+        volume.state,
+        Command::SelectSource("aux".into()),
+        CommandOrigin::Ir,
+    );
+    assert!(remote.state.confirmation.is_some());
+    assert!(resolved(&remote.effects).is_none());
+}
+
+#[test]
+fn only_one_request_at_a_time_and_only_from_the_bus() {
+    let first = request(active(PlaybackStatus::Playing), "a");
+    let second = request(first.state.clone(), "b");
+    assert_eq!(second.state.confirmation.unwrap().id, "a");
+    let from_api = command(
+        active(PlaybackStatus::Playing),
+        Command::RequestConfirmation {
+            id: "c".into(),
+            name: "x".into(),
+            code: libretouch_ctrl_core::PairingCode::new("000000".into()).unwrap(),
+        },
+        CommandOrigin::Api {
+            client_id: "x".into(),
+        },
+    );
+    assert!(from_api.state.confirmation.is_none());
+}
+
+#[test]
+fn a_request_expires_only_for_its_own_id() {
+    let requested = request(active(PlaybackStatus::Playing), "e4");
+    let stale = reduce(
+        requested.state,
+        Event::ConfirmationExpired { id: "other".into() },
+        policy(),
+    );
+    assert!(stale.state.confirmation.is_some());
+    let expired = reduce(
+        stale.state,
+        Event::ConfirmationExpired { id: "e4".into() },
+        policy(),
+    );
+    assert_eq!(
+        resolved(&expired.effects),
+        Some((
+            "e4".into(),
+            libretouch_ctrl_core::ConfirmationOutcome::Expired
+        ))
+    );
+    let cancelled = command(
+        request(active(PlaybackStatus::Paused), "e5").state,
+        Command::CancelConfirmation { id: "e5".into() },
+        CommandOrigin::Bus,
+    );
+    assert!(cancelled.state.confirmation.is_none());
+    assert!(resolved(&cancelled.effects).is_none());
+}
+
+#[test]
+fn a_device_name_is_trimmed_validated_persisted_and_applied() {
+    let named = command(
+        active(PlaybackStatus::Paused),
+        Command::SetDeviceName("  Kitchen  ".into()),
+        CommandOrigin::Bus,
+    );
+    assert_eq!(named.state.device_name.as_deref(), Some("Kitchen"));
+    assert!(named.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Persist(p) if p.device_name.as_deref() == Some("Kitchen")
+    )));
+    assert!(
+        named
+            .effects
+            .contains(&Effect::ApplyDeviceName("Kitchen".into()))
+    );
+    for bad in ["", "   ", "line\nbreak"] {
+        let rejected = command(
+            named.state.clone(),
+            Command::SetDeviceName(bad.into()),
+            CommandOrigin::Bus,
+        );
+        assert_eq!(
+            rejected.state.device_name.as_deref(),
+            Some("Kitchen"),
+            "{bad:?}"
+        );
+    }
+    let long = command(
+        named.state,
+        Command::SetDeviceName("x".repeat(65)),
+        CommandOrigin::Bus,
+    );
+    assert_eq!(long.state.device_name.as_deref(), Some("Kitchen"));
+}
+
+fn method(state: &DeviceState) -> Option<WifiSetupMethod> {
+    state.wifi_setup.as_ref().map(|setup| setup.method)
+}
+
+#[test]
+fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
+    let begin = |state, origin| command(state, Command::BeginWifiSetup, origin);
+    let idle = || active(PlaybackStatus::Stopped);
+    assert_eq!(method(&begin(idle(), CommandOrigin::Bus).state), None);
+    assert_eq!(method(&begin(idle(), CommandOrigin::Ir).state), None);
+    let without_display = DeviceState {
+        display: DisplayState::Unavailable,
+        ..idle()
+    };
+    assert_eq!(
+        method(&begin(without_display, CommandOrigin::Keypad).state),
+        None
+    );
+
+    let first = begin(idle(), CommandOrigin::Keypad).state;
+    assert_eq!(method(&first), Some(WifiSetupMethod::EasyConnect));
+    let old = first.wifi_setup.as_ref().unwrap().operation;
+
+    let aux = Command::SelectSource("aux".into());
+    let second = command(first, aux, CommandOrigin::Keypad);
+    assert_eq!(method(&second.state), Some(WifiSetupMethod::Network));
+    assert!(
+        !second
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Batahola(_))),
+        "the source stays"
+    );
+
+    // News from the way left behind changes nothing.
+    let late = Event::WifiSetupClosed { operation: old };
+    let state = reduce(second.state, late, policy()).state;
+    assert_eq!(method(&state), Some(WifiSetupMethod::Network));
+
+    let ended = command(state, Command::TogglePower, CommandOrigin::Keypad);
+    assert_eq!(method(&ended.state), None);
+    assert_eq!(ended.state.operating_mode, OperatingMode::Active);
+    assert!(
+        ended
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::StopWifiSetup { .. }))
+    );
+}
+
+#[test]
+fn a_client_can_be_confirmed_while_wifi_is_set_up() {
+    let mut state = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginWifiSetup,
+        CommandOrigin::Keypad,
+    )
+    .state;
+    let request = Command::RequestConfirmation {
+        id: "a".into(),
+        name: "Phone".into(),
+        code: libretouch_ctrl_core::PairingCode::new("123456".into()).unwrap(),
+    };
+    state = command(state, request, CommandOrigin::Bus).state;
+    let aux = Command::SelectSource("aux".into());
+    let answered = command(state, aux, CommandOrigin::Keypad);
+    assert!(answered.state.confirmation.is_none());
+    assert_eq!(
+        method(&answered.state),
+        Some(WifiSetupMethod::EasyConnect),
+        "Aux answered the question instead of switching"
+    );
+}
+
+#[test]
+fn the_join_code_stays_out_of_the_log() {
+    let view = WifiSetupView::JoinNetwork {
+        code: "WIFI:T:WPA;S:x;P:secret;;".into(),
+    };
+    assert!(!format!("{view:?}").contains("secret"));
 }

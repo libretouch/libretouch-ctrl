@@ -2,14 +2,12 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use libretouch_ctrl_core::{PersistentState, Preset};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
@@ -48,6 +46,8 @@ impl std::fmt::Debug for ApiClientRecord {
 pub struct StateDocument {
     pub schema_version: u32,
     pub presets: [Option<Preset>; 6],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub api_clients: Vec<ApiClientRecord>,
 }
 
@@ -56,6 +56,7 @@ impl Default for StateDocument {
         Self {
             schema_version: SCHEMA_VERSION,
             presets: std::array::from_fn(|_| None),
+            device_name: None,
             api_clients: Vec::new(),
         }
     }
@@ -80,14 +81,12 @@ pub enum PersistenceError {
 #[derive(Debug)]
 enum Request {
     Presets(Box<PersistentState>),
-    AddClient(ApiClientRecord, oneshot::Sender<Result<(), String>>),
     Flush(oneshot::Sender<Result<(), String>>),
 }
 
 #[derive(Clone, Debug)]
 pub struct PersistenceHandle {
     sender: mpsc::Sender<Request>,
-    snapshot: Arc<RwLock<StateDocument>>,
     writable: bool,
     coordinator: Arc<Mutex<Option<CoordinatorHandle>>>,
 }
@@ -97,11 +96,9 @@ impl PersistenceHandle {
         let loaded = load(&data_dir);
         let writable = loaded.is_ok();
         let initial = loaded.as_ref().cloned().unwrap_or_default();
-        let snapshot = Arc::new(RwLock::new(initial.clone()));
         let coordinator = Arc::new(Mutex::new(None::<CoordinatorHandle>));
         let worker_coordinator = coordinator.clone();
         let (sender, mut receiver) = mpsc::channel::<Request>(16);
-        let worker_snapshot = snapshot.clone();
         tokio::spawn(async move {
             let mut document = initial;
             while let Some(request) = receiver.recv().await {
@@ -111,26 +108,17 @@ impl PersistenceHandle {
                 match request {
                     Request::Presets(state) => {
                         candidate.presets = state.presets;
-                        dirty = true;
-                    }
-                    Request::AddClient(client, reply) => {
-                        candidate.api_clients.push(client);
-                        replies.push(reply);
+                        candidate.device_name = state.device_name;
                         dirty = true;
                     }
                     Request::Flush(reply) => replies.push(reply),
                 }
-                // Drain queued preset replacements before writing. Client enrollment remains
-                // durable before its response is acknowledged.
+                // Drain queued replacements before writing: only the newest counts.
                 while let Ok(request) = receiver.try_recv() {
                     match request {
                         Request::Presets(state) => {
                             candidate.presets = state.presets;
-                            dirty = true;
-                        }
-                        Request::AddClient(client, reply) => {
-                            candidate.api_clients.push(client);
-                            replies.push(reply);
+                            candidate.device_name = state.device_name;
                             dirty = true;
                         }
                         Request::Flush(reply) => replies.push(reply),
@@ -143,9 +131,6 @@ impl PersistenceHandle {
                 };
                 if dirty && result.is_ok() {
                     document = candidate;
-                    *worker_snapshot
-                        .write()
-                        .expect("persistence snapshot poisoned") = document.clone();
                 }
                 for reply in replies {
                     let _ = reply.send(result.clone());
@@ -184,7 +169,6 @@ impl PersistenceHandle {
         (
             Self {
                 sender,
-                snapshot,
                 writable,
                 coordinator,
             },
@@ -209,21 +193,6 @@ impl PersistenceHandle {
         Ok(())
     }
 
-    pub async fn add_client(&self, client: ApiClientRecord) -> Result<(), PersistenceError> {
-        if !self.writable {
-            return Err(PersistenceError::Disabled);
-        }
-        let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Request::AddClient(client, sender))
-            .await
-            .map_err(|_| PersistenceError::Stopped)?;
-        receiver
-            .await
-            .map_err(|_| PersistenceError::Stopped)?
-            .map_err(|error| PersistenceError::Io(io::Error::other(error)))
-    }
-
     pub async fn flush(&self) -> Result<(), PersistenceError> {
         if !self.writable {
             return Ok(());
@@ -238,57 +207,6 @@ impl PersistenceHandle {
             .map_err(|_| PersistenceError::Stopped)?
             .map_err(|error| PersistenceError::Io(io::Error::other(error)))
     }
-
-    pub fn authenticate(&self, token: &[u8]) -> Option<String> {
-        let candidate = Sha256::digest(token);
-        self.snapshot
-            .read()
-            .expect("persistence snapshot poisoned")
-            .api_clients
-            .iter()
-            .fold(None, |authenticated, client| {
-                let matches = URL_SAFE_NO_PAD
-                    .decode(&client.token_hash)
-                    .is_ok_and(|stored| {
-                        stored.len() == candidate.len()
-                            && bool::from(stored.as_slice().ct_eq(candidate.as_slice()))
-                    });
-                if matches && !client.revoked && authenticated.is_none() {
-                    Some(client.id.clone())
-                } else {
-                    authenticated
-                }
-            })
-    }
-}
-
-pub fn hash_token(token: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(token))
-}
-
-pub fn provision_offline(
-    data_dir: &Path,
-    name: &str,
-) -> Result<(String, String), PersistenceError> {
-    let mut document = load(data_dir)?;
-    let mut token = [0_u8; 32];
-    rand::fill(&mut token);
-    let mut identifier = [0_u8; 16];
-    rand::fill(&mut identifier);
-    let id = URL_SAFE_NO_PAD.encode(identifier);
-    document.api_clients.push(ApiClientRecord {
-        id: id.clone(),
-        name: name.into(),
-        token_hash: hash_token(&token),
-        created_at_unix_seconds: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        last_used_at_unix_seconds: None,
-        revoked: false,
-    });
-    atomic_write(data_dir, &document)?;
-    Ok((id, URL_SAFE_NO_PAD.encode(token)))
 }
 
 pub fn load(data_dir: &Path) -> Result<StateDocument, PersistenceError> {
@@ -463,10 +381,6 @@ mod tests {
             Err(PersistenceError::InvalidPath)
         ));
         assert!(matches!(
-            provision_offline(root, "owner"),
-            Err(PersistenceError::InvalidPath)
-        ));
-        assert!(matches!(
             validate_data_dir(Path::new("/tmp/..")),
             Err(PersistenceError::InvalidPath)
         ));
@@ -481,42 +395,6 @@ mod tests {
             fs::metadata(root).unwrap().permissions().mode(),
             mode_before
         );
-    }
-
-    #[test]
-    fn authentication_is_hash_only_and_honors_revocation() {
-        let directory = temp_dir("persistence-auth");
-        let token = [7_u8; 32];
-        let mut document = StateDocument::default();
-        document.api_clients.push(ApiClientRecord {
-            id: "client".into(),
-            name: "test".into(),
-            token_hash: hash_token(&token),
-            created_at_unix_seconds: 1,
-            last_used_at_unix_seconds: None,
-            revoked: false,
-        });
-        let revoked_token = [9_u8; 32];
-        document.api_clients.push(ApiClientRecord {
-            id: "revoked".into(),
-            name: "revoked".into(),
-            token_hash: hash_token(&revoked_token),
-            created_at_unix_seconds: 1,
-            last_used_at_unix_seconds: None,
-            revoked: true,
-        });
-        atomic_write(&directory, &document).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let (handle, loaded) = PersistenceHandle::start(directory.clone());
-            loaded.unwrap();
-            assert_eq!(handle.authenticate(&token).as_deref(), Some("client"));
-            assert!(handle.authenticate(&[8_u8; 32]).is_none());
-            assert!(handle.authenticate(&revoked_token).is_none());
-        });
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -534,6 +412,7 @@ mod tests {
             handle
                 .replace_presets(PersistentState {
                     presets: [Some(preset), None, None, None, None, None],
+                    device_name: None,
                 })
                 .await
                 .unwrap();

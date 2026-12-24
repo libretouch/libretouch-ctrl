@@ -123,22 +123,20 @@ player starting playback, in this case an additional play command is redundant.
 The control daemon supports notifying the user of firmware updates and
 triggering their installation. Details are TBD.
 
-## Network API
+## Network API and browser app
 
-The control daemon provides a REST API through which its features can be
-remote-controlled, for example via a smartphone app. HTTPS and bearer
-authentication are mandatory whenever the API is enabled. A client is enrolled
-only during a short physical-button pairing window on a device with a display;
-headless devices use the offline `--provision-client` administrative command.
-The API defaults to unprivileged port 8443 and uses TLS 1.2+ with a stable,
-per-device self-signed certificate whose identity is pinned during pairing.
-The API router, persistence, and TLS identity are host-tested. A live HTTPS
-client, full daemon restart durability, and the target writable volume still
-need device validation.
+`libretouch-http`, a separate process in this repository, serves the
+device's REST API and a browser app at `https://<device>/`, with the
+device's own self-signed certificate. It reaches this daemon over the
+`org.libretouch.Control1` D-Bus interface and Batahola over
+`org.batahola.Control1`. The API is described in `docs/openapi.yaml`; the
+design is in `docs/http-api.md`.
 
-For a headless device, stop the daemon before editing its durable state and
-provision a client locally. The bearer credential is printed exactly once:
+A browser or app enrolls by asking the device: the display shows its name
+and a six-digit code, the Aux key confirms and the power key denies. A
+headless installation can also enroll a client offline; stop the service
+first, and the bearer token is printed once:
 
 ```sh
-libretouch-ctrl --provision-client owner
+libretouch-http --provision-client owner
 ```

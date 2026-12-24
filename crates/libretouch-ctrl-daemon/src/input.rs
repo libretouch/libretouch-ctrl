@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use evdev::{Device, EventType, KeyCode};
@@ -18,8 +19,8 @@ enum Action {
     Volume(VolumeDirection),
     SelectSource(String),
     Preset(PresetSlot),
-    BeginApiPairing,
     BeginBluetoothPairing,
+    BeginWifiSetup,
     CancelForeground,
     FeedbackDown,
     FeedbackUp,
@@ -35,8 +36,8 @@ impl Action {
             Self::Volume(direction) => Command::AdjustVolume(*direction),
             Self::SelectSource(source) => Command::SelectSource(source.clone()),
             Self::Preset(slot) => Command::SelectPreset(*slot),
-            Self::BeginApiPairing => Command::BeginApiPairing,
             Self::BeginBluetoothPairing => Command::BeginBluetoothPairing,
+            Self::BeginWifiSetup => Command::BeginWifiSetup,
             // Feedback remains reserved until Batahola defines a rating command. Treat it as
             // foreground cancellation so it can still dismiss a modal screen such as pairing.
             Self::CancelForeground | Self::FeedbackDown | Self::FeedbackUp => {
@@ -247,6 +248,18 @@ pub fn spawn(config: InputConfig, coordinator: CoordinatorHandle) -> tokio::task
 }
 
 async fn run(config: InputConfig, coordinator: CoordinatorHandle, directory: PathBuf) {
+    // The keys of the device itself are spread over several input devices, and
+    // a chord may span them, so those share one interpreter. The remote has
+    // its own: it sends the same codes.
+    let interpreter = match Interpreter::from_config(&config) {
+        Ok(interpreter) => interpreter,
+        Err(error) => {
+            tracing::error!(%error, "validated input configuration became invalid");
+            return;
+        }
+    };
+    let remote = Arc::new(Mutex::new(interpreter.clone()));
+    let keypad = Arc::new(Mutex::new(interpreter));
     let (finished_sender, mut finished_receiver) = mpsc::channel::<PathBuf>(32);
     let mut open = HashSet::new();
     let mut last_available = None;
@@ -295,15 +308,14 @@ async fn run(config: InputConfig, coordinator: CoordinatorHandle, directory: Pat
                 let path = matched.path.clone();
                 let sender = finished_sender.clone();
                 let coordinator = coordinator.clone();
-                let interpreter = match Interpreter::from_config(&config) {
-                    Ok(interpreter) => interpreter,
-                    Err(error) => {
-                        tracing::error!(%error, "validated input configuration became invalid");
-                        return;
-                    }
+                let interpreter = if matched.origin == CommandOrigin::Ir {
+                    remote.clone()
+                } else {
+                    keypad.clone()
                 };
                 tokio::spawn(async move {
-                    if let Err(error) = read_device(&matched, interpreter, coordinator).await {
+                    if let Err(error) = read_device(&matched, &interpreter, coordinator).await {
+                        lock(&interpreter).device_removed();
                         tracing::warn!(device = %path.display(), %error, "input device disconnected");
                     }
                     let _ = sender.send(path).await;
@@ -396,14 +408,18 @@ fn matches_rule(
             .all(|key| keys.contains(key))
 }
 
+fn lock(interpreter: &Mutex<Interpreter>) -> MutexGuard<'_, Interpreter> {
+    interpreter.lock().expect("interpreter lock poisoned")
+}
+
 async fn read_device(
     device: &MatchedDevice,
-    mut interpreter: Interpreter,
+    interpreter: &Mutex<Interpreter>,
     coordinator: CoordinatorHandle,
 ) -> std::io::Result<()> {
     let mut events = Device::open(&device.path)?.into_event_stream()?;
     loop {
-        let deadline = interpreter.next_deadline();
+        let deadline = lock(interpreter).next_deadline();
         tokio::select! {
             event = events.next_event() => {
                 let event = event?;
@@ -417,7 +433,7 @@ async fn read_device(
                     _ => continue,
                 };
                 let code = KeyCode::new(event.code());
-                let actions = interpreter.event(code, transition, Instant::now());
+                let actions = lock(interpreter).event(code, transition, Instant::now());
                 // The raw key, before any mapping: this is what separates "the
                 // button is not reaching us" from "the button arrives and maps
                 // to nothing".  A key with no mapping is silent otherwise.
@@ -431,15 +447,12 @@ async fn read_device(
                 dispatch_actions(actions, &device.origin, &coordinator).await;
             }
             () = sleep_until(deadline), if deadline.is_some() => {
-                dispatch_actions(
-                    interpreter.fire_long_presses(Instant::now()),
-                    &device.origin,
-                    &coordinator,
-                ).await;
+                let actions = lock(interpreter).fire_long_presses(Instant::now());
+                dispatch_actions(actions, &device.origin, &coordinator).await;
             }
         }
         if coordinator.subscribe().has_changed().is_err() {
-            interpreter.device_removed();
+            lock(interpreter).device_removed();
             return Ok(());
         }
     }
@@ -501,8 +514,8 @@ fn parse_action(action: &str) -> Result<Action, String> {
         "previous" => Ok(Action::Previous),
         "volume_up" => Ok(Action::Volume(VolumeDirection::Up)),
         "volume_down" => Ok(Action::Volume(VolumeDirection::Down)),
-        "begin_api_pairing" => Ok(Action::BeginApiPairing),
         "begin_bluetooth_pairing" => Ok(Action::BeginBluetoothPairing),
+        "begin_wifi_setup" => Ok(Action::BeginWifiSetup),
         "cancel_foreground" => Ok(Action::CancelForeground),
         "feedback_down" => Ok(Action::FeedbackDown),
         "feedback_up" => Ok(Action::FeedbackUp),
@@ -565,7 +578,7 @@ mod tests {
         let mut config = InputConfig::default();
         config
             .long_press_map
-            .insert("KEY_MODE".into(), "begin_api_pairing".into());
+            .insert("KEY_MODE".into(), "cancel_foreground".into());
         config
             .long_press_map
             .insert("KEY_AUX".into(), "begin_bluetooth_pairing".into());
@@ -598,7 +611,7 @@ mod tests {
         input.event(KeyCode::KEY_MODE, KeyTransition::Press, now);
         assert_eq!(
             input.fire_long_presses(now + Duration::from_millis(800)),
-            vec![Action::BeginApiPairing]
+            vec![Action::CancelForeground]
         );
         assert!(
             input

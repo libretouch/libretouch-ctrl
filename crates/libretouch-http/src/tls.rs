@@ -39,12 +39,34 @@ pub enum TlsError {
     Incomplete,
 }
 
-pub fn load_or_generate(data_dir: &Path, sans: &[String]) -> Result<TlsIdentity, TlsError> {
+/// Load the identity under `data_dir/identity`, or create it. When there is
+/// none yet but `previous` (another state directory) holds one, that one is
+/// taken over, so clients that pinned its certificate keep working.
+pub fn load_or_generate(
+    data_dir: &Path,
+    sans: &[String],
+    previous: Option<&Path>,
+) -> Result<TlsIdentity, TlsError> {
     let identity_dir = data_dir.join("identity");
     fs::create_dir_all(&identity_dir)?;
     fs::set_permissions(&identity_dir, fs::Permissions::from_mode(0o700))?;
     let cert_path = identity_dir.join("cert.pem");
     let key_path = identity_dir.join("key.pem");
+    if !cert_path.exists()
+        && !key_path.exists()
+        && let Some(previous) = previous
+    {
+        let old = previous.join("identity");
+        if let (Ok(cert), Ok(key)) = (
+            fs::read(old.join("cert.pem")),
+            fs::read(old.join("key.pem")),
+        ) {
+            write_identity_file(&key_path, &key, 0o600)?;
+            write_identity_file(&cert_path, &cert, 0o644)?;
+            fs::File::open(&identity_dir)?.sync_all()?;
+            tracing::info!(from = %previous.display(), "took over the TLS identity");
+        }
+    }
     match (cert_path.exists(), key_path.exists()) {
         (false, false) => {
             let CertifiedKey { cert, signing_key } = generate_simple_self_signed(sans.to_vec())?;
@@ -134,8 +156,8 @@ mod tests {
     fn identity_is_stable_and_key_is_private() {
         let directory = std::env::temp_dir().join(format!("libretouch-tls-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
-        let first = load_or_generate(&directory, &["soundtouch.local".into()]).unwrap();
-        let second = load_or_generate(&directory, &["different.local".into()]).unwrap();
+        let first = load_or_generate(&directory, &["soundtouch.local".into()], None).unwrap();
+        let second = load_or_generate(&directory, &["different.local".into()], None).unwrap();
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(
             fs::metadata(directory.join("identity/key.pem"))
@@ -145,6 +167,9 @@ mod tests {
                 & 0o777,
             0o600
         );
+        let successor = directory.join("successor");
+        let inherited = load_or_generate(&successor, &[], Some(&directory)).unwrap();
+        assert_eq!(inherited.fingerprint, first.fingerprint);
         fs::remove_dir_all(directory).unwrap();
     }
 }

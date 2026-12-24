@@ -14,6 +14,13 @@ reconnect_initial_milliseconds = 250
 reconnect_max_seconds = 30
 passkey_display_seconds = 60
 
+[wifi]
+# Joining networks, over wpa_supplicant's control socket. Harmless without
+# Wi-Fi hardware: libretouch-wifi.service does not start there.
+enabled = true
+interface = "wlan0"
+setup_seconds = 600
+
 [input]
 enabled = true
 scan_interval_milliseconds = 1000
@@ -23,13 +30,10 @@ long_press_milliseconds = 800
 [input.long_press_map]
 KEY_AUX = "begin_bluetooth_pairing"
 
+# Aux and volume down pressed together.
 [[input.chords]]
-keys = ["KEY_VOLUMEUP", "KEY_VOLUMEDOWN"]
-action = "begin_api_pairing"
-
-[[input.chords]]
-keys = ["KEY_PROG1", "KEY_PROG2"]
-action = "begin_api_pairing"
+keys = ["KEY_AUX", "KEY_VOLUMEDOWN"]
+action = "begin_wifi_setup"
 
 [[input.devices]]
 name = "keypad"
@@ -70,10 +74,9 @@ reconnect_max_seconds = 30
 [persistence]
 data_dir = "/var/lib/libretouch-ctrl"
 
-[api]
+[control]
+# org.libretouch.Control1 on the system bus, for local clients such as
+# libretouch-http.
 enabled = true
-bind = "[::]:8443"
-subject_alt_names = ["libretouch.local"]
-pairing_window_seconds = 120
-command_timeout_milliseconds = 2000
-max_connections = 16
+bus = "system"
+

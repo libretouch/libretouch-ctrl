@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Preset;
+use crate::{PairingCode, Preset};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
@@ -16,11 +16,28 @@ pub enum Command {
     SetMuted(bool),
     SelectSource(String),
     SelectPreset(PresetSlot),
-    AssignPreset { slot: PresetSlot, preset: Preset },
+    AssignPreset {
+        slot: PresetSlot,
+        preset: Preset,
+    },
     ClearPreset(PresetSlot),
-    BeginApiPairing,
     BeginBluetoothPairing,
+    /// Show the codes a phone sets up the Wi-Fi connection with.
+    BeginWifiSetup,
     CancelForeground,
+    /// Ask the person at the device to confirm a request, such as a client
+    /// enrolling over the network: the display shows `name` and `code`, the
+    /// Aux key confirms and the power key rejects. Only one at a time.
+    RequestConfirmation {
+        id: String,
+        name: String,
+        code: PairingCode,
+    },
+    CancelConfirmation {
+        id: String,
+    },
+    /// The user-visible device name, 1 to 64 bytes.
+    SetDeviceName(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,5 +69,9 @@ impl PresetSlot {
 pub enum CommandOrigin {
     Keypad,
     Ir,
-    Api { client_id: String },
+    Api {
+        client_id: String,
+    },
+    /// A local D-Bus client, such as a network adapter process.
+    Bus,
 }

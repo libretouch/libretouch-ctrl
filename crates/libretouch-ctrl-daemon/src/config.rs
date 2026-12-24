@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +16,8 @@ pub struct Config {
     #[serde(default)]
     pub bluetooth: BluetoothConfig,
     #[serde(default)]
+    pub wifi: WifiConfig,
+    #[serde(default)]
     pub input: InputConfig,
     #[serde(default)]
     pub amplifier: AmplifierConfig,
@@ -24,8 +25,32 @@ pub struct Config {
     pub display: DisplayConfig,
     #[serde(default)]
     pub persistence: PersistenceConfig,
+    /// The HTTPS API moved to libretouch-http. An `[api]` table in an older
+    /// configuration file is accepted and ignored.
+    #[serde(default, rename = "api")]
+    pub legacy_api: Option<toml::Value>,
     #[serde(default)]
-    pub api: ApiConfig,
+    pub control: ControlConfig,
+}
+
+/// The `org.libretouch.Control1` D-Bus interface for local clients.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlConfig {
+    pub enabled: bool,
+    /// `"system"` or `"session"`; an explicit `address` wins over both.
+    pub bus: String,
+    pub address: Option<String>,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bus: "system".into(),
+            address: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -252,30 +277,6 @@ impl Default for DisplayConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ApiConfig {
-    pub enabled: bool,
-    pub bind: SocketAddr,
-    pub subject_alt_names: Vec<String>,
-    pub pairing_window_seconds: u64,
-    pub command_timeout_milliseconds: u64,
-    pub max_connections: usize,
-}
-
-impl Default for ApiConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind: "[::]:8443".parse().expect("static socket address is valid"),
-            subject_alt_names: vec!["libretouch.local".into()],
-            pairing_window_seconds: 120,
-            command_timeout_milliseconds: 2_000,
-            max_connections: 16,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct PersistenceConfig {
     pub data_dir: PathBuf,
 }
@@ -376,6 +377,11 @@ impl Config {
                 "bluetooth.passkey_display_seconds must be in 15..=300".into(),
             ));
         }
+        if !(60..=3600).contains(&self.wifi.setup_seconds) {
+            return Err(ConfigError::Validate(
+                "wifi.setup_seconds must be in 60..=3600".into(),
+            ));
+        }
         if self.amplifier.enabled && self.amplifier.standby_line.trim().is_empty() {
             return Err(ConfigError::Validate(
                 "amplifier.standby_line must be a non-empty line name".into(),
@@ -403,34 +409,6 @@ impl Config {
                 "persistence.data_dir must be absolute and below filesystem root".into(),
             ));
         }
-        if self.api.enabled {
-            if self.api.subject_alt_names.is_empty()
-                || self
-                    .api
-                    .subject_alt_names
-                    .iter()
-                    .any(|name| !valid_dns_name(name))
-            {
-                return Err(ConfigError::Validate(
-                    "api.subject_alt_names must contain only stable ASCII DNS names".into(),
-                ));
-            }
-            if !(30..=600).contains(&self.api.pairing_window_seconds) {
-                return Err(ConfigError::Validate(
-                    "api.pairing_window_seconds must be in 30..=600".into(),
-                ));
-            }
-            if self.api.command_timeout_milliseconds == 0 {
-                return Err(ConfigError::Validate(
-                    "api.command_timeout_milliseconds must be greater than zero".into(),
-                ));
-            }
-            if !(1..=128).contains(&self.api.max_connections) {
-                return Err(ConfigError::Validate(
-                    "api.max_connections must be in 1..=128".into(),
-                ));
-            }
-        }
         Ok(())
     }
 
@@ -439,6 +417,7 @@ impl Config {
             idle_timeout: Duration::from_secs(self.device.idle_timeout_seconds),
             volume_step: self.device.volume_step,
             bluetooth_pairing_window: Duration::from_mins(1),
+            confirmation_window: Duration::from_mins(1),
         }
     }
 
@@ -456,19 +435,34 @@ impl Config {
     }
 }
 
-fn valid_dns_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && name.is_ascii()
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
+/// Reaching wpa_supplicant.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WifiConfig {
+    pub enabled: bool,
+    pub interface: String,
+    /// Where wpa_supplicant has its control sockets: one per interface, and
+    /// `global`.
+    pub control_dir: PathBuf,
+    /// The group that may use them.
+    pub control_group: String,
+    /// Where our ends of the sockets go.
+    pub socket_dir: PathBuf,
+    /// How long the codes for setting up Wi-Fi are offered.
+    pub setup_seconds: u64,
+}
+
+impl Default for WifiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interface: "wlan0".into(),
+            control_dir: "/run/wpa_supplicant".into(),
+            control_group: "libretouch-wifi".into(),
+            socket_dir: "/run/libretouch-ctrl".into(),
+            setup_seconds: 600,
+        }
+    }
 }
 
 fn parse(source: &str) -> Result<Config, String> {
@@ -487,7 +481,13 @@ mod tests {
         assert!(!config.bluetooth.enabled);
         assert!(!config.amplifier.enabled);
         assert!(!config.display.enabled);
-        assert!(!config.api.enabled);
+        assert!(config.control.enabled);
+    }
+
+    #[test]
+    fn an_old_api_table_is_accepted_and_ignored() {
+        let config = parse("[api]\nenabled = true\nbind = \"[::]:8443\"\n").unwrap();
+        assert!(config.legacy_api.is_some());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::{
     Command, CommandOrigin, OperationId, PairingCode, PersistentState, PlaybackMirror, Subsystem,
+    WifiSetupView,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,14 +31,6 @@ pub enum Event {
         origin: CommandOrigin,
     },
     PersistentLoaded(Box<PersistentState>),
-    ApiPairingOpened {
-        operation: OperationId,
-        code: PairingCode,
-        certificate_fingerprint: String,
-    },
-    ApiPairingClosed {
-        operation: OperationId,
-    },
     BluetoothPairingOpened {
         operation: OperationId,
         passkey: PairingCode,
@@ -46,6 +39,13 @@ pub enum Event {
         operation: OperationId,
     },
     BluetoothPairingWindowClosed {
+        operation: OperationId,
+    },
+    WifiSetupChanged {
+        operation: OperationId,
+        view: WifiSetupView,
+    },
+    WifiSetupClosed {
         operation: OperationId,
     },
     PlaybackObserved(PlaybackMirror),
@@ -76,6 +76,9 @@ pub enum Event {
     BataholaResumed {
         operation: OperationId,
         result: Result<(), EffectError>,
+    },
+    ConfirmationExpired {
+        id: String,
     },
     /// The daemon is stopping. Enter standby the quiet way — Batahola fades
     /// the source into pause, then the amplifier goes to standby — and stay

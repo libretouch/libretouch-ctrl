@@ -1,0 +1,16 @@
+# The Wi-Fi connection; libretouch-wifi.service joins the network.
+[Match]
+Name=wlan0
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+DHCP=yes
+
+# A cable is preferred while one is connected.
+[DHCPv4]
+RouteMetric=2048
+
+[IPv6AcceptRA]
+RouteMetric=2048

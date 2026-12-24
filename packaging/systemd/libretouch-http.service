@@ -1,0 +1,50 @@
+[Unit]
+Description=libretouch HTTPS API and browser app
+Requires=libretouch-http.socket
+After=libretouch-http.socket dbus.service libretouch-ctrl.service batahola.service
+
+[Service]
+# Once, as root: copy the TLS identity and clients of libretouch-ctrl's
+# former HTTPS API where this service can read them, so enrolled apps keep
+# working. libretouch-http takes them over only while it has none of its own.
+ExecStartPre=+/bin/sh -c 'old=/var/lib/libretouch-ctrl; new=/var/lib/libretouch-http/previous; \
+    [ -e "$new" ] || [ ! -e "$old/state.json" ] && exit 0; \
+    mkdir -p "$new/identity" && cp -p "$old/state.json" "$new/" && \
+    cp -p "$old/identity/cert.pem" "$old/identity/key.pem" "$new/identity/" 2>/dev/null; \
+    chown -R libretouch-http:libretouch-http "$new"; chmod -R go-rwx "$new"'
+ExecStart=/usr/bin/libretouch-http --previous-state-dir /var/lib/libretouch-http/previous
+Environment=RUST_LOG=info
+Restart=on-failure
+User=libretouch-http
+Group=libretouch-http
+# batahola-control: playback over org.batahola.Control1;
+# libretouch-control: device functions over org.libretouch.Control1.
+SupplementaryGroups=batahola-control libretouch-control
+StateDirectory=libretouch-http
+StateDirectoryMode=0700
+ConfigurationDirectory=libretouch-http
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

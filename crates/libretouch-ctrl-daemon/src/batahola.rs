@@ -184,6 +184,7 @@ impl BataholaPort for ZbusBatahola {
     async fn command(&self, command: BataholaCommand) -> Result<(), PortError> {
         let current = self.current().await?;
         let proxy = current.proxy;
+        let loads_item = matches!(command, BataholaCommand::ActivateSourceItem { .. });
         let call = async move {
             match command {
                 BataholaCommand::Play => proxy.play().await,
@@ -200,10 +201,13 @@ impl BataholaPort for ZbusBatahola {
                 BataholaCommand::Resume { .. } => proxy.resume().await,
             }
         };
-        tokio::time::timeout(self.command_timeout, call)
-            .await
-            .map_err(|_| PortError::Timeout)?
-            .map_err(classify_call_error)?;
+        match tokio::time::timeout(self.command_timeout, call).await {
+            Ok(result) => result.map_err(classify_call_error)?,
+            // Batahola goes on with it: a radio station may take several
+            // seconds to connect, and whether it plays shows in the status.
+            Err(_) if loads_item => {}
+            Err(_) => return Err(PortError::Timeout),
+        }
         if self.generation_is_current(current.generation).await {
             Ok(())
         } else {

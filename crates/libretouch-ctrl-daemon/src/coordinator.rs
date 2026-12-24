@@ -137,6 +137,18 @@ pub fn spawn(
                         });
                     }
                     Effect::CancelIdleTimer { .. } => {}
+                    Effect::ArmConfirmationTimer { id, deadline } => {
+                        let timer_sender = coordinator_sender.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(deadline).await;
+                            let _ = timer_sender
+                                .send(Envelope {
+                                    event: Some(Event::ConfirmationExpired { id }),
+                                    acknowledgement: None,
+                                })
+                                .await;
+                        });
+                    }
                     effect => {
                         if effect_sender.send(effect).await.is_err() {
                             return;
@@ -250,6 +262,7 @@ mod tests {
                 idle_timeout: Duration::from_mins(1),
                 volume_step: 0.05,
                 bluetooth_pairing_window: Duration::from_mins(1),
+                confirmation_window: Duration::from_mins(1),
             },
             ports.clone(),
         );
@@ -314,7 +327,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
             self.completed.fetch_add(1, Ordering::SeqCst);
             vec![Event::AdapterStatus {
-                subsystem: libretouch_ctrl_core::Subsystem::Api,
+                subsystem: libretouch_ctrl_core::Subsystem::Persistence,
                 status: libretouch_ctrl_core::AdapterStatus::Available,
             }]
         }

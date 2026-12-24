@@ -1,0 +1,41 @@
+[Unit]
+Description=Wi-Fi connection
+# Comes and goes with the interface, so a device without Wi-Fi never starts it.
+BindsTo=sys-subsystem-net-devices-wlan0.device
+After=sys-subsystem-net-devices-wlan0.device
+Before=network.target
+
+[Service]
+# The saved networks. libretouch-ctrl has wpa_supplicant change them.
+ExecStartPre=/bin/sh -c '[ -s /var/lib/libretouch-wifi/wpa_supplicant.conf ] || \
+    cp /usr/share/libretouch-ctrl/wpa_supplicant.conf /var/lib/libretouch-wifi/'
+ExecStart=/usr/sbin/wpa_supplicant -Dnl80211 -iwlan0 \
+    -c/var/lib/libretouch-wifi/wpa_supplicant.conf \
+    -g/run/wpa_supplicant/global -Glibretouch-wifi
+Restart=on-failure
+RestartSec=2
+StateDirectory=libretouch-wifi
+StateDirectoryMode=0700
+RuntimeDirectory=wpa_supplicant
+RuntimeDirectoryMode=0750
+UMask=0077
+# CHOWN and FOWNER hand the control sockets to the group; DAC_OVERRIDE
+# answers to libretouch-ctrl's sockets.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=sys-subsystem-net-devices-wlan0.device

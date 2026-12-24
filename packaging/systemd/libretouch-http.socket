@@ -1,0 +1,12 @@
+[Unit]
+Description=libretouch HTTPS API socket
+
+[Socket]
+# systemd binds the privileged port and hands it over, so the service runs
+# without any capability.
+ListenStream=443
+BindIPv6Only=both
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

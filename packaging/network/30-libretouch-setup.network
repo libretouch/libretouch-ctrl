@@ -1,0 +1,19 @@
+# The network the device opens for setting up Wi-Fi. It leads nowhere, so it
+# announces neither a gateway nor a DNS server.
+[Match]
+Name=setup0
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Address=192.168.234.1/24
+DHCPServer=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPServer]
+EmitRouter=no
+EmitDNS=no
+EmitNTP=no
+DefaultLeaseTimeSec=600
