@@ -1,6 +1,6 @@
 //! Reconnecting, generation-safe Batahola `Control1` adapter.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::batahola_bus::{
@@ -9,7 +9,7 @@ use crate::batahola_bus::{
 use async_trait::async_trait;
 use futures_util::{FutureExt as _, StreamExt as _};
 use libretouch_ctrl_core::{
-    AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, PositionAnchor, Subsystem,
+    AdapterStatus, BataholaCommand, EffectError, Event, PlaybackMirror, Subsystem,
 };
 use thiserror::Error;
 use tokio::sync::{RwLock, mpsc};
@@ -243,12 +243,18 @@ async fn connect(config: &RuntimeConfig) -> zbus::Result<Connection> {
     }
 }
 
+/// What the times of this program count from.
+pub fn epoch() -> Instant {
+    static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *EPOCH
+}
+
 async fn reconnect_loop(
     current: Arc<RwLock<Option<Current>>>,
     events: mpsc::Sender<BataholaEvent>,
     config: RuntimeConfig,
 ) {
-    let epoch = Instant::now();
+    let epoch = epoch();
     let mut generation = 0u64;
     let mut attempt = 0u32;
     loop {
@@ -395,7 +401,8 @@ async fn connect_generation(
                 break;
             }
             value = status.next() => {
-                snapshot.playback.status = decode_status(value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?);
+                let status = decode_status(value.ok_or(PortError::Unavailable)?.get().await.map_err(|_| PortError::Unavailable)?);
+                snapshot.playback.set_status(status, epoch.elapsed());
                 true
             }
             value = source.next() => {
@@ -437,11 +444,8 @@ async fn connect_generation(
             signal = position.next() => {
                 let signal = signal.ok_or(PortError::Unavailable)?;
                 let args = signal.args().map_err(|_| PortError::Protocol)?;
-                snapshot.playback.position = Some(PositionAnchor {
-                    position: Duration::from_micros(*args.position_us()),
-                    observed_at: epoch.elapsed(),
-                });
-                true
+                let position = Duration::from_micros(*args.position_us());
+                snapshot.playback.observe_position(position, epoch.elapsed())
             }
             };
             if changed {

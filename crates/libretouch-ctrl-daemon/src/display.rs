@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use libretouch_ctrl_core::{
-    DeviceState, EffectError, Event, OperatingMode, PlaybackStatus, WifiSetupView,
+    DeviceState, EffectError, Event, OperatingMode, PlaybackMirror, PlaybackStatus, WifiSetupView,
 };
 use thiserror::Error;
 use tokio::sync::watch;
@@ -18,6 +18,54 @@ use crate::config::DisplayConfig;
 use crate::coordinator::CoordinatorHandle;
 use scene::Player;
 pub use surface::Frame;
+
+/// Where playback is in something with a length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    /// Where it was at `since`.
+    position: Duration,
+    since: Instant,
+    /// Whether it goes on from there.
+    moving: bool,
+    length: Duration,
+}
+
+impl Progress {
+    fn from_playback(playback: &PlaybackMirror) -> Option<Self> {
+        let length = playback
+            .metadata
+            .duration
+            .filter(|length| !length.is_zero())?;
+        let anchor = playback.position?;
+        Some(Self {
+            position: anchor.position,
+            since: crate::batahola::epoch() + anchor.observed_at,
+            moving: playback.status == PlaybackStatus::Playing,
+            length,
+        })
+    }
+
+    /// How many of `steps` equal parts are over.
+    fn step(&self, steps: u32, now: Instant) -> u32 {
+        let mut position = self.position;
+        if self.moving {
+            position += now.saturating_duration_since(self.since);
+        }
+        let step = position.as_nanos() * u128::from(steps) / self.length.as_nanos();
+        u32::try_from(step).unwrap_or(steps).min(steps)
+    }
+
+    /// When the next part is over.
+    fn next_step(&self, steps: u32, now: Instant) -> Option<Instant> {
+        let next = self.step(steps, now) + 1;
+        if !self.moving || next > steps {
+            return None;
+        }
+        // Rounded up, to be past the edge.
+        let at = self.length * next / steps + Duration::from_micros(1);
+        self.since.checked_add(at.checked_sub(self.position)?)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DisplayView {
@@ -35,6 +83,7 @@ pub enum DisplayView {
         volume_percent: u8,
         muted: bool,
         status: PlaybackStatus,
+        progress: Option<Progress>,
     },
     Standby,
     BluetoothPairing {
@@ -98,6 +147,7 @@ impl DisplayView {
             volume_percent: volume_percent(playback.volume),
             muted: playback.muted,
             status: playback.status,
+            progress: Progress::from_playback(playback),
         }
     }
 }
@@ -327,7 +377,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use libretouch_ctrl_core::{
-        AdapterStatus, DegradedReason, PlaybackMirror, Subsystem, TrackMetadata,
+        AdapterStatus, DegradedReason, PositionAnchor, Subsystem, TrackMetadata,
     };
 
     use super::*;
@@ -393,6 +443,40 @@ mod tests {
                 code: "123456".into()
             }
         );
+    }
+
+    #[test]
+    fn progress_goes_on_only_while_playing() {
+        let second = Duration::from_secs(1);
+        let mut playback = PlaybackMirror {
+            status: PlaybackStatus::Playing,
+            position: Some(PositionAnchor {
+                position: second * 50,
+                observed_at: second * 3,
+            }),
+            ..PlaybackMirror::default()
+        };
+        assert_eq!(Progress::from_playback(&playback), None, "a stream");
+        playback.metadata.duration = Some(second * 200);
+
+        let start = crate::batahola::epoch() + second * 3;
+        let progress = Progress::from_playback(&playback).unwrap();
+        assert_eq!(progress.step(100, start), 25);
+        assert_eq!(progress.step(100, start + second * 10), 30);
+        assert_eq!(progress.step(100, start + second * 1000), 100);
+        assert_eq!(progress.next_step(100, start + second * 1000), None);
+        let mut now = start;
+        for step in 26..=100 {
+            let next = progress.next_step(100, now).unwrap();
+            assert!(next > now);
+            assert_eq!(progress.step(100, next), step);
+            now = next;
+        }
+
+        playback.set_status(PlaybackStatus::Paused, second * 13);
+        let progress = Progress::from_playback(&playback).unwrap();
+        assert_eq!(progress.step(100, start + second * 500), 30);
+        assert_eq!(progress.next_step(100, start), None);
     }
 
     #[derive(Clone, Debug, Default)]

@@ -96,6 +96,9 @@ the preset data.
 The display shows the current track, or the codes and instructions for
 pairing, Wi-Fi setup and connecting a browser. In standby it is off.
 
+Below something with a known length, a bar shows how far it has played. The
+radio has none.
+
 A title or name too long for it scrolls through twice and then rests at its
 beginning. A change of the volume shows for two seconds. To protect the panel,
 a picture that stays the same moves by a pixel every minute and is dimmed after
