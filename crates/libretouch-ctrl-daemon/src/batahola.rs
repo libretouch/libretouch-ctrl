@@ -94,10 +94,10 @@ impl CoordinatorBridge {
             BataholaEvent::SourceActivated {
                 generation,
                 source_id,
-                cause: ActivationCause::PluginInitiated,
+                cause,
             } if generation == self.generation => {
-                tracing::debug!(%source_id, "Batahola source initiated activation");
-                vec![Event::SourcePluginActivated]
+                tracing::debug!(%source_id, ?cause, "source activated");
+                vec![Event::SourceActivated]
             }
             BataholaEvent::Disconnected { generation } if generation == self.generation => {
                 self.generation = 0;
@@ -889,23 +889,19 @@ mod tests {
                 })
                 .is_empty()
         );
-        assert_eq!(
-            bridge.map(BataholaEvent::SourceActivated {
-                generation: 7,
-                source_id: "bluetooth".into(),
-                cause: ActivationCause::PluginInitiated,
-            }),
-            vec![Event::SourcePluginActivated]
-        );
-        assert!(
-            bridge
-                .map(BataholaEvent::SourceActivated {
+        for cause in [
+            ActivationCause::PluginInitiated,
+            ActivationCause::UserSelected,
+        ] {
+            assert_eq!(
+                bridge.map(BataholaEvent::SourceActivated {
                     generation: 7,
                     source_id: "radio".into(),
-                    cause: ActivationCause::UserSelected,
-                })
-                .is_empty()
-        );
+                    cause,
+                }),
+                vec![Event::SourceActivated]
+            );
+        }
     }
 
     #[tokio::test]

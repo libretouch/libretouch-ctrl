@@ -49,7 +49,9 @@ pub enum Event {
         operation: OperationId,
     },
     PlaybackObserved(PlaybackMirror),
-    SourcePluginActivated,
+    /// A source has the audio path, chosen by someone or by itself. Batahola
+    /// resumes for it, but the amplifier is not Batahola's to switch on.
+    SourceActivated,
     Activity,
     IdleExpired {
         generation: u64,

@@ -138,9 +138,9 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 reconcile_transition(&mut state, &mut effects);
             }
         }
-        Event::SourcePluginActivated => {
+        Event::SourceActivated => {
             if matches!(state.operating_mode, OperatingMode::Standby) {
-                begin_wake(&mut state, WakeCause::SourcePlugin, &mut effects);
+                begin_wake(&mut state, WakeCause::Source, &mut effects);
             }
         }
         Event::Activity => restart_idle(&mut state, &mut effects),
@@ -254,7 +254,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                             operation: current,
                             cause,
                         } if current == operation => {
-                            if cause == WakeCause::SourcePlugin {
+                            if cause == WakeCause::Source {
                                 // The source is already playing — the amplifier
                                 // was the only thing standing between it and
                                 // being audible. Waiting on Batahola's
@@ -727,12 +727,12 @@ fn reconcile_transition(state: &mut DeviceState, effects: &mut Vec<Effect>) {
         {
             request_amplifier_standby(state, operation, effects);
         }
-        // A plugin-initiated wake finishes on the amplifier alone, in the
-        // AmplifierSet arm: the source is playing already, so there is no
+        // A wake by a source finishes on the amplifier alone, in the
+        // AmplifierSet arm: the source has the path already, so there is no
         // Resume to wait for. Every other wake asked Batahola to re-acquire
         // the path and is not done until it says it has.
         OperatingMode::LeavingStandby { operation, cause }
-            if cause != WakeCause::SourcePlugin
+            if cause != WakeCause::Source
                 && !state.playback.suspended
                 && state.resume_command_complete == Some(operation) =>
         {

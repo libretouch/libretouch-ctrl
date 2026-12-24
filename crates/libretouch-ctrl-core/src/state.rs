@@ -27,7 +27,7 @@ pub enum OperatingMode {
 pub enum WakeCause {
     PowerButton,
     Api,
-    SourcePlugin,
+    Source,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

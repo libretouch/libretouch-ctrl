@@ -672,7 +672,7 @@ fn plugin_wake_never_sends_resume_or_play() {
     state.operating_mode = OperatingMode::Standby;
     state.playback.suspended = false;
     state.amplifier = AmplifierState::Standby;
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -702,7 +702,7 @@ fn plugin_wake_completes_on_the_amplifier_alone() {
     state.playback.suspended = true;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -725,7 +725,7 @@ fn a_device_woken_by_a_plugin_can_be_sent_back_to_standby() {
     state.playback.suspended = true;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let woken = reduce(
         started.state,
@@ -768,7 +768,7 @@ fn a_plugin_wake_that_finds_nothing_playing_re_arms_the_idle_timer() {
     state.operating_mode = OperatingMode::Standby;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -1118,7 +1118,7 @@ fn nothing_wakes_a_device_that_is_shutting_down() {
         CommandOrigin::Keypad,
     );
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
-    let result = reduce(result.state, Event::SourcePluginActivated, policy());
+    let result = reduce(result.state, Event::SourceActivated, policy());
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
 }
 
