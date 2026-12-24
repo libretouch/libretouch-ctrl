@@ -103,10 +103,12 @@ impl Display {
     /// immediately either way; it is not a promise that the frame is lit yet.
     async fn present(
         &self,
-        frame: Vec<u8>,
+        // Read from the message in one piece; a `Vec<u8>` would be read byte
+        // by byte, which is a good part of the cost of a frame.
+        frame: serde_bytes::ByteBuf,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let frame = Grey4Frame::from_wire(frame)
+        let frame = Grey4Frame::from_wire(frame.into_vec())
             .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
         let sender = sender_of(&header)?;
 

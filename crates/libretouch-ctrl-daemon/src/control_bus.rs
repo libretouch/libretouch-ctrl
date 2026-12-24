@@ -140,7 +140,11 @@ fn presets_of(state: &DeviceState) -> Vec<PresetEntry> {
                 item_id: preset.item_id.clone(),
                 title: preset.title.clone().unwrap_or_default(),
                 subtitle: preset.subtitle.clone().unwrap_or_default(),
-                availability: if state.playback.available_sources.contains(&preset.source_id) {
+                availability: if state
+                    .playback
+                    .available_sources
+                    .contains_key(&preset.source_id)
+                {
                     "available"
                 } else {
                     "unavailable"
@@ -511,7 +515,10 @@ mod tests {
             title: None,
             subtitle: None,
         });
-        state.playback.available_sources.insert("radio".into());
+        state
+            .playback
+            .available_sources
+            .insert("radio".into(), "Radio".into());
         let presets = presets_of(&state);
         assert_eq!(presets.len(), 6);
         assert_eq!(presets[0].availability, "available");

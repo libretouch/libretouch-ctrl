@@ -10,6 +10,7 @@
 
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
@@ -44,6 +45,8 @@ pub struct Output {
     framebuffer: framebuffer::Handle,
     atomic: Option<AtomicLayout>,
     enabled: bool,
+    /// The frame on the panel.
+    shown: Option<Grey4Frame>,
 }
 
 #[derive(Debug)]
@@ -176,45 +179,51 @@ impl Output {
             framebuffer,
             atomic,
             enabled: false,
+            shown: None,
         })
     }
 
-    /// Present a frame, enabling the pipe on first use.
+    /// Present a frame, enabling the pipe on first use. Only the rows that
+    /// changed go to the panel.
     pub fn show(&mut self, frame: &Grey4Frame) -> Result<(), DisplayError> {
         self.ensure_connected()?;
-        // The only place XRGB8888 appears. See frame.rs on why the wire
-        // format is 4bpp and this conversion exists.
-        let pixels = frame.to_xrgb8888();
-        let pitch = self.buffer.pitch() as usize;
-        let row_bytes = DISPLAY_WIDTH as usize * BYTES_PER_PIXEL;
-        let mut mapping = self
-            .card
-            .map_dumb_buffer(&mut self.buffer)
-            .map_err(|error| DisplayError::from_io("map framebuffer", &error))?;
-        for (source, destination) in pixels
-            .chunks_exact(row_bytes)
-            .zip(mapping.as_mut().chunks_mut(pitch))
-        {
-            destination[..row_bytes].copy_from_slice(source);
+        // Forgotten until this one is up, so a failure is followed by a whole
+        // frame.
+        let shown = self.shown.take();
+        if let Some(rows) = frame.changed_rows(shown.as_ref()) {
+            // The only place XRGB8888 appears. See frame.rs on why the wire
+            // format is 4bpp and this conversion exists.
+            let pixels = frame.to_xrgb8888(rows.clone());
+            let pitch = self.buffer.pitch() as usize;
+            let row_bytes = DISPLAY_WIDTH as usize * BYTES_PER_PIXEL;
+            let mut mapping = self
+                .card
+                .map_dumb_buffer(&mut self.buffer)
+                .map_err(|error| DisplayError::from_io("map framebuffer", &error))?;
+            for (source, destination) in pixels
+                .chunks_exact(row_bytes)
+                .zip(mapping.as_mut().chunks_mut(pitch).skip(rows.start))
+            {
+                destination[..row_bytes].copy_from_slice(source);
+            }
+            drop(mapping);
+            if !self.enabled {
+                self.enable()?;
+            }
+            // The clip must not be an empty slice.  DRM_IOCTL_MODE_DIRTYFB
+            // rejects a zero clip count paired with a non-NULL clips pointer:
+            //
+            //     if (!num_clips != !clips_ptr) { ret = -EINVAL; ... }
+            //         -- drivers/gpu/drm/drm_framebuffer.c
+            //
+            // and `&[]` in Rust is not a null pointer -- it is a dangling but
+            // well-aligned one -- so the driver would see num_clips=0 with a
+            // non-NULL pointer and refuse the present with EINVAL.
+            self.card
+                .dirty_framebuffer(self.framebuffer, &[damage(&rows)])
+                .map_err(|error| DisplayError::from_io("publish framebuffer", &error))?;
         }
-        drop(mapping);
-        if !self.enabled {
-            self.enable()?;
-        }
-        // One clip covering the whole panel, and it must not be an empty
-        // slice.  DRM_IOCTL_MODE_DIRTYFB rejects a zero clip count paired
-        // with a non-NULL clips pointer:
-        //
-        //     if (!num_clips != !clips_ptr) { ret = -EINVAL; ... }
-        //         -- drivers/gpu/drm/drm_framebuffer.c
-        //
-        // and `&[]` in Rust is not a null pointer -- it is a dangling but
-        // well-aligned one -- so the driver saw num_clips=0 with a non-NULL
-        // pointer and refused every single present with EINVAL.  Since the
-        // whole frame is rewritten each time, full damage is also honest.
-        self.card
-            .dirty_framebuffer(self.framebuffer, &[full_damage()])
-            .map_err(|error| DisplayError::from_io("publish framebuffer", &error))?;
+        self.shown = Some(frame.clone());
         Ok(())
     }
 
@@ -222,6 +231,7 @@ impl Output {
     /// DISPLAY_OFF and drops the OLED supply, which is what actually
     /// prevents burn-in -- a black frame still drives the panel.
     pub fn disable(&mut self) -> Result<(), DisplayError> {
+        self.shown = None;
         self.ensure_connected()?;
         if let Some(layout) = &self.atomic {
             let mut request = atomic::AtomicModeReq::new();
@@ -472,12 +482,13 @@ const BYTES_PER_PIXEL: usize = 4;
 /// Every present rewrites the entire framebuffer, so there is no partial
 /// damage to describe. It exists as a named constant because passing *no*
 /// rectangles is the thing that must never happen again -- see `show`.
-fn full_damage() -> ClipRect {
+fn damage(rows: &Range<usize>) -> ClipRect {
+    let edge = |row: usize| u16::try_from(row).expect("a row fits a clip rect");
     ClipRect::new(
         0,
-        0,
+        edge(rows.start),
         u16::try_from(DISPLAY_WIDTH).expect("display width fits a clip rect"),
-        u16::try_from(DISPLAY_HEIGHT).expect("display height fits a clip rect"),
+        edge(rows.end),
     )
 }
 

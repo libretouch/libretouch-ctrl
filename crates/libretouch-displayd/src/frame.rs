@@ -25,6 +25,8 @@
 //! ends at packed 4bpp -- would delete that one function and change nothing
 //! else. No client, and no part of the D-Bus contract, would notice.
 
+use std::ops::Range;
+
 pub const DISPLAY_WIDTH: u32 = 128;
 pub const DISPLAY_HEIGHT: u32 = 96;
 
@@ -34,7 +36,8 @@ pub const WIRE_BITS_PER_PIXEL: u32 = 4;
 /// Bytes in one wire frame: two pixels per byte.
 pub const GREY4_FRAME_BYTES: usize = (DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize) / 2;
 
-const BYTES_PER_XRGB_PIXEL: usize = 4;
+/// Bytes in one row of a wire frame.
+const ROW_BYTES: usize = DISPLAY_WIDTH as usize / 2;
 
 /// One frame of 4bpp greyscale, exactly as it arrives over D-Bus.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -74,29 +77,44 @@ impl Grey4Frame {
         &self.packed
     }
 
-    /// Expand to the XRGB8888 buffer the ssd130x plane currently demands.
+    /// The rows that differ from `shown`, the frame on the panel, if any.
+    ///
+    /// Everything between the first and the last one counts: the panel hangs
+    /// on a slow bus, on which a whole frame takes 25 ms, but the few rows
+    /// between two moving lines cost less than a second transfer.
+    #[must_use]
+    pub fn changed_rows(&self, shown: Option<&Self>) -> Option<Range<usize>> {
+        let Some(shown) = shown else {
+            return Some(0..DISPLAY_HEIGHT as usize);
+        };
+        let mut changed = self
+            .packed
+            .chunks_exact(ROW_BYTES)
+            .zip(shown.packed.chunks_exact(ROW_BYTES))
+            .enumerate()
+            .filter(|(_, (new, old))| new != old)
+            .map(|(row, _)| row);
+        let first = changed.next()?;
+        Some(first..changed.next_back().unwrap_or(first) + 1)
+    }
+
+    /// Expand rows to the XRGB8888 the ssd130x plane currently demands.
     ///
     /// The driver derives luminance from the RGB channels, so each 4-bit level
     /// is replicated into all three -- `0xF` becomes `0xFF`, giving a linear
     /// ramp across the sixteen levels rather than a 0..0xF0 one that would
     /// never reach white.
     #[must_use]
-    pub fn to_xrgb8888(&self) -> Vec<u8> {
-        let mut out =
-            vec![0_u8; DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize * BYTES_PER_XRGB_PIXEL];
-        for (index, byte) in self.packed.iter().enumerate() {
+    pub fn to_xrgb8888(&self, rows: Range<usize>) -> Vec<u8> {
+        self.packed[rows.start * ROW_BYTES..rows.end * ROW_BYTES]
+            .iter()
             // High nibble is the even x pixel; see DRM_FORMAT_R4 above.
-            let levels = [byte >> 4, byte & 0x0F];
-            for (offset, level) in levels.into_iter().enumerate() {
+            .flat_map(|byte| [byte >> 4, byte & 0x0F])
+            .flat_map(|level| {
                 let value = level * 17; // 0x0->0x00 .. 0xF->0xFF
-                let pixel = (index * 2 + offset) * BYTES_PER_XRGB_PIXEL;
-                out[pixel] = value;
-                out[pixel + 1] = value;
-                out[pixel + 2] = value;
-                out[pixel + 3] = 0;
-            }
-        }
-        out
+                [value, value, value, 0]
+            })
+            .collect()
     }
 
     /// Pack an 8-bit greyscale buffer, as produced by a GIF decoder, into 4bpp.
@@ -147,7 +165,7 @@ mod tests {
         // a casual look, so it is pinned here.
         let mut packed = vec![0_u8; GREY4_FRAME_BYTES];
         packed[0] = 0xF0;
-        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888();
+        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888(0..1);
         assert_eq!(&xrgb[0..4], &[0xFF, 0xFF, 0xFF, 0x00], "pixel 0 is white");
         assert_eq!(&xrgb[4..8], &[0x00, 0x00, 0x00, 0x00], "pixel 1 is black");
     }
@@ -156,9 +174,27 @@ mod tests {
     fn levels_span_the_full_range() {
         let mut packed = vec![0_u8; GREY4_FRAME_BYTES];
         packed[0] = 0x8F;
-        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888();
+        let xrgb = Grey4Frame::from_wire(packed).unwrap().to_xrgb8888(0..1);
         assert_eq!(xrgb[0], 0x88, "mid level replicates, not shifts");
         assert_eq!(xrgb[4], 0xFF, "max level reaches white");
+    }
+
+    #[test]
+    fn only_rows_that_changed_are_sent() {
+        let black = Grey4Frame::black();
+        assert_eq!(black.changed_rows(None), Some(0..96));
+        assert_eq!(black.changed_rows(Some(&black)), None);
+        let mut packed = vec![0_u8; GREY4_FRAME_BYTES];
+        packed[20 * 64 + 63] = 1;
+        let one = Grey4Frame::from_wire(packed.clone()).unwrap();
+        assert_eq!(one.changed_rows(Some(&black)), Some(20..21));
+        packed[95 * 64] = 0x10;
+        let two = Grey4Frame::from_wire(packed).unwrap();
+        assert_eq!(two.changed_rows(Some(&black)), Some(20..96));
+        assert_eq!(two.changed_rows(Some(&one)), Some(95..96));
+        let pixels = two.to_xrgb8888(20..21);
+        assert_eq!(pixels.len(), 128 * 4);
+        assert_eq!(pixels[127 * 4..], [17, 17, 17, 0]);
     }
 
     #[test]
