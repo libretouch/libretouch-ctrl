@@ -17,6 +17,12 @@ use zbus::{Connection, proxy::CacheProperties};
 
 const EVENT_CAPACITY: usize = 128;
 
+/// How long to wait for an item to load. A radio station may take several
+/// seconds to connect, and what is asked for next, another station above all,
+/// must not wait for it. This is enough for Batahola to have the request, so
+/// that the next one comes after it, and to refuse what it does not know.
+const LOAD_WAIT: Duration = Duration::from_millis(100);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Bus {
     System,
@@ -184,7 +190,6 @@ impl BataholaPort for ZbusBatahola {
     async fn command(&self, command: BataholaCommand) -> Result<(), PortError> {
         let current = self.current().await?;
         let proxy = current.proxy;
-        let loads_item = matches!(command, BataholaCommand::ActivateSourceItem { .. });
         let call = async move {
             match command {
                 BataholaCommand::Play => proxy.play().await,
@@ -195,17 +200,15 @@ impl BataholaPort for ZbusBatahola {
                 BataholaCommand::SetMuted(muted) => proxy.set_muted(muted).await,
                 BataholaCommand::SelectSource(source) => proxy.activate_source(&source).await,
                 BataholaCommand::ActivateSourceItem { source_id, item_id } => {
-                    proxy.activate_source_item(&source_id, &item_id).await
+                    return load_item(proxy, source_id, item_id).await;
                 }
                 BataholaCommand::Suspend { .. } => proxy.suspend().await,
                 BataholaCommand::Resume { .. } => proxy.resume().await,
             }
+            .map_err(classify_call_error)
         };
         match tokio::time::timeout(self.command_timeout, call).await {
-            Ok(result) => result.map_err(classify_call_error)?,
-            // Batahola goes on with it: a radio station may take several
-            // seconds to connect, and whether it plays shows in the status.
-            Err(_) if loads_item => {}
+            Ok(result) => result?,
             Err(_) => return Err(PortError::Timeout),
         }
         if self.generation_is_current(current.generation).await {
@@ -223,6 +226,32 @@ impl BataholaPort for ZbusBatahola {
 }
 
 #[allow(clippy::needless_pass_by_value)] // `Result::map_err` supplies an owned zbus error.
+/// Ask for an item, and leave it to Batahola if that takes longer than
+/// [`LOAD_WAIT`]: whether it plays shows in the status.
+async fn load_item(
+    proxy: ControlProxy<'static>,
+    source_id: String,
+    item_id: String,
+) -> Result<(), PortError> {
+    let mut load = tokio::spawn(async move {
+        proxy
+            .activate_source_item(&source_id, &item_id)
+            .await
+            .map_err(classify_call_error)
+    });
+    if let Ok(done) = tokio::time::timeout(LOAD_WAIT, &mut load).await {
+        return done.unwrap_or(Err(PortError::Unavailable));
+    }
+    tokio::spawn(async move {
+        if let Ok(Err(error)) = load.await {
+            tracing::warn!(?error, "the chosen item did not load");
+        }
+    });
+    Ok(())
+}
+
+// By value, to fit `map_err`.
+#[allow(clippy::needless_pass_by_value)]
 fn classify_call_error(error: zbus::Error) -> PortError {
     match error {
         zbus::Error::MethodError(..) => PortError::Rejected,
@@ -652,6 +681,9 @@ mod tests {
         state: Arc<Mutex<FakeState>>,
         play_calls: Arc<AtomicUsize>,
         play_delay: Duration,
+        /// The items asked for.
+        loads: Arc<Mutex<Vec<String>>>,
+        load_delay: Duration,
         status_reads: Arc<AtomicUsize>,
         status_read_started: Arc<Notify>,
         first_status_delay: Duration,
@@ -678,6 +710,8 @@ mod tests {
                 })),
                 play_calls: Arc::new(AtomicUsize::new(0)),
                 play_delay: Duration::ZERO,
+                loads: Arc::default(),
+                load_delay: Duration::ZERO,
                 status_reads: Arc::new(AtomicUsize::new(0)),
                 status_read_started: Arc::new(Notify::new()),
                 first_status_delay: Duration::ZERO,
@@ -703,8 +737,9 @@ mod tests {
             self.state.lock().await.source = source_id.to_owned();
         }
         async fn activate_source_item(&self, source_id: &str, item_id: &str) {
-            let _ = item_id;
             self.state.lock().await.source = source_id.to_owned();
+            self.loads.lock().await.push(item_id.to_owned());
+            tokio::time::sleep(self.load_delay).await;
         }
         async fn suspend(&self) {
             self.state.lock().await.suspended = true;
@@ -1010,6 +1045,33 @@ mod tests {
             PlaybackStatus::Playing,
             "the buffered delta must win over the older snapshot value"
         );
+    }
+
+    #[tokio::test]
+    async fn an_item_that_loads_slowly_holds_up_nothing_after_it() {
+        let bus = PrivateBus::start();
+        let control = FakeControl {
+            load_delay: Duration::from_secs(20),
+            ..FakeControl::default()
+        };
+        let loads = Arc::clone(&control.loads);
+        let _connection = serve(&bus.address, control).await;
+        let mut config = test_config(bus.address.clone());
+        config.command_timeout = Duration::from_secs(10);
+        let mut adapter = ZbusBatahola::spawn(&config);
+        let mut events = adapter.take_events();
+        next_connected(&mut events).await;
+
+        let start = Instant::now();
+        for item in ["one", "two", "three"] {
+            let command = BataholaCommand::ActivateSourceItem {
+                source_id: "radio".into(),
+                item_id: item.into(),
+            };
+            assert_eq!(adapter.command(command).await, Ok(()));
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(*loads.lock().await, ["one", "two", "three"]);
     }
 
     #[tokio::test]
