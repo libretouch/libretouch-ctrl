@@ -47,10 +47,16 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             state.standby_after = persistent
                 .standby_after
                 .filter(|seconds| crate::is_valid_standby_after(*seconds));
+            if persistent.night.is_valid() {
+                state.night = persistent.night;
+            }
             restart_idle(&mut state, &mut effects);
             if let Some(name) = &state.device_name {
                 effects.push(Effect::ApplyDeviceName(name.clone()));
             }
+        }
+        Event::NightLevel(level) => {
+            state.night_level = Some(level.min(100));
         }
         Event::ConfirmationExpired { id } => {
             resolve_confirmation(&mut state, &id, ConfirmationOutcome::Expired, &mut effects);
@@ -138,9 +144,9 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 reconcile_transition(&mut state, &mut effects);
             }
         }
-        Event::SourcePluginActivated => {
+        Event::SourceActivated => {
             if matches!(state.operating_mode, OperatingMode::Standby) {
-                begin_wake(&mut state, WakeCause::SourcePlugin, &mut effects);
+                begin_wake(&mut state, WakeCause::Source, &mut effects);
             }
         }
         Event::Activity => restart_idle(&mut state, &mut effects),
@@ -254,7 +260,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                             operation: current,
                             cause,
                         } if current == operation => {
-                            if cause == WakeCause::SourcePlugin {
+                            if cause == WakeCause::Source {
                                 // The source is already playing — the amplifier
                                 // was the only thing standing between it and
                                 // being audible. Waiting on Batahola's
@@ -321,6 +327,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
         }
     }
     reconcile_idle(&mut state, policy, &mut effects);
+    follow_night(&before, &state, &mut effects);
     if !externally_equal(&before, &state) {
         state.revision = before.revision.wrapping_add(1);
         if !effects.contains(&Effect::Render) {
@@ -382,12 +389,7 @@ fn handle_command(
             }
         }
         Command::AdjustVolume(direction) => {
-            let delta = if direction == VolumeDirection::Up {
-                policy.volume_step
-            } else {
-                -policy.volume_step
-            };
-            let volume = (state.playback.volume + delta).clamp(0.0, 1.0);
+            let volume = next_volume(state.playback.volume, direction, policy.volume_step);
             state.playback.volume = volume;
             state.pending_volume = Some((state.playback.active_source.clone(), volume));
             effects.push(Effect::Batahola(BataholaCommand::SetVolume(volume)));
@@ -435,7 +437,8 @@ fn handle_command(
         command @ (Command::RequestConfirmation { .. }
         | Command::CancelConfirmation { .. }
         | Command::SetDeviceName(_)
-        | Command::SetStandbyAfter(_)) => {
+        | Command::SetStandbyAfter(_)
+        | Command::SetNightMode(_)) => {
             handle_bus_command(state, command, origin, policy, effects);
         }
         // Nothing modal to cancel; an empty source names nothing.
@@ -497,8 +500,28 @@ fn handle_bus_command(
             effects.push(persist(state));
             restart_idle(state, effects);
         }
+        Command::SetNightMode(night) if night.is_valid() && state.night != night => {
+            state.night = night;
+            effects.push(persist(state));
+        }
         _ => {}
     }
+}
+
+/// The next multiple of `step` above or below `volume`, so that a volume set
+/// elsewhere to a value in between comes back onto the steps.
+///
+/// Players round the volume to their own scale and report 0.299 for 0.3. What
+/// shows as a multiple in whole percent therefore counts as one.
+fn next_volume(volume: f64, direction: VolumeDirection, step: f64) -> f64 {
+    let steps = volume / step;
+    let tolerance = (0.005 / step).min(0.5);
+    let target = match direction {
+        VolumeDirection::Up => (steps + tolerance).floor() + 1.0,
+        VolumeDirection::Down => (steps - tolerance).ceil() - 1.0,
+    };
+    // Without the rounding, 7 × 0.1 is slightly more than 0.7.
+    ((target * step * 1e6).round() / 1e6).clamp(0.0, 1.0)
 }
 
 fn persist(state: &DeviceState) -> Effect {
@@ -506,6 +529,7 @@ fn persist(state: &DeviceState) -> Effect {
         presets: state.presets.clone(),
         device_name: state.device_name.clone(),
         standby_after: state.standby_after,
+        night: state.night.clone(),
     })
 }
 
@@ -716,12 +740,12 @@ fn reconcile_transition(state: &mut DeviceState, effects: &mut Vec<Effect>) {
         {
             request_amplifier_standby(state, operation, effects);
         }
-        // A plugin-initiated wake finishes on the amplifier alone, in the
-        // AmplifierSet arm: the source is playing already, so there is no
+        // A wake by a source finishes on the amplifier alone, in the
+        // AmplifierSet arm: the source has the path already, so there is no
         // Resume to wait for. Every other wake asked Batahola to re-acquire
         // the path and is not done until it says it has.
         OperatingMode::LeavingStandby { operation, cause }
-            if cause != WakeCause::SourcePlugin
+            if cause != WakeCause::Source
                 && !state.playback.suspended
                 && state.resume_command_complete == Some(operation) =>
         {
@@ -774,6 +798,22 @@ fn arm_idle(state: &mut DeviceState, deadline: Duration, effects: &mut Vec<Effec
     });
 }
 
+/// Tell Batahola what full volume stands for when that changes, and whenever
+/// Batahola appears, because it does not keep it.
+fn follow_night(before: &DeviceState, state: &DeviceState, effects: &mut Vec<Effect>) {
+    let max_volume = |state: &DeviceState| {
+        state
+            .night_level
+            .filter(|_| state.playback.connected)
+            .map(|level| state.night.max_volume_at(level))
+    };
+    if let Some(now) = max_volume(state)
+        && max_volume(before) != Some(now)
+    {
+        effects.push(Effect::Batahola(BataholaCommand::SetMaxVolume(now)));
+    }
+}
+
 fn cancel_idle(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     state.idle_generation = state.idle_generation.wrapping_add(1);
     state.idle_armed = false;
@@ -791,6 +831,8 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.presets == right.presets
         && left.device_name == right.device_name
         && left.standby_after == right.standby_after
+        && left.night == right.night
+        && left.night_level == right.night_level
         && left.confirmation == right.confirmation
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window

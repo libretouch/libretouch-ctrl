@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use libretouch_ctrl_core::{PlaybackStatus, WifiSetupView};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use super::DisplayView;
 use super::font::{Font, LARGE, MEDIUM, SMALL};
 use super::surface::{DISPLAY_HEIGHT, DISPLAY_WIDTH, Frame, Surface};
+use super::{DisplayView, Progress};
 
 const PANEL_WIDTH: i32 = DISPLAY_WIDTH as i32;
 /// The panel's left and right edges are hidden when seen from the side.
@@ -43,6 +43,12 @@ const SCROLL_ROUNDS: u32 = 2;
 const FADE: usize = 6;
 
 const VOLUME_SHOWN: Duration = Duration::from_secs(2);
+
+/// The progress bar, below the last line.
+const PROGRESS_TOP: i32 = 90;
+const PROGRESS_HEIGHT: i32 = 2;
+/// The bar waits for a scrolling step this close, which draws it along.
+const PROGRESS_WAITS: Duration = Duration::from_millis(100);
 
 /// Against burn-in: an unchanged picture moves a pixel every minute, and
 /// after some minutes it is dimmed.
@@ -357,6 +363,17 @@ impl Player {
         if view == self.view {
             return;
         }
+        // Playback that is elsewhere now moves the bar and nothing else.
+        if let (
+            DisplayView::Active { progress: old, .. },
+            DisplayView::Active { progress: new, .. },
+        ) = (&mut self.view, &view)
+        {
+            *old = *new;
+            if view == self.view {
+                return;
+            }
+        }
         let volume = match (&self.view, &view) {
             (
                 DisplayView::Active {
@@ -400,6 +417,13 @@ impl Player {
         self.changed = now;
     }
 
+    fn progress(&self) -> Option<Progress> {
+        match self.view {
+            DisplayView::Active { progress, .. } => progress,
+            _ => None,
+        }
+    }
+
     /// When the scene is next in sight: now, or after the volume.
     fn visible_from(&self, now: Instant) -> Instant {
         self.volume
@@ -424,7 +448,12 @@ impl Player {
         {
             return page.still.frame((0, 0), false);
         }
-        let surface = self.scene.at(now.saturating_duration_since(self.started));
+        let mut surface = self.scene.at(now.saturating_duration_since(self.started));
+        if let Some(progress) = self.progress() {
+            let done = progress.step(INNER_WIDTH as u32, now) as i32;
+            surface.fill(MARGIN, PROGRESS_TOP, INNER_WIDTH, PROGRESS_HEIGHT, 3);
+            surface.fill(MARGIN, PROGRESS_TOP, done, PROGRESS_HEIGHT, NORMAL);
+        }
         if !self.protected() {
             return surface.frame((0, 0), false);
         }
@@ -451,7 +480,12 @@ impl Player {
         let shift = self
             .protected()
             .then(|| self.changed + SHIFT_AFTER * (self.unchanged_minutes(now) + 1));
-        scene.into_iter().chain(shift).min()
+        let other = scene.into_iter().chain(shift).min();
+        let progress = self
+            .progress()
+            .and_then(|progress| progress.next_step(INNER_WIDTH as u32, now))
+            .filter(|next| other.is_none_or(|other| *next + PROGRESS_WAITS < other));
+        progress.or(other)
     }
 }
 
@@ -467,7 +501,22 @@ mod tests {
             volume_percent,
             muted: false,
             status: PlaybackStatus::Playing,
+            progress: None,
         }
+    }
+
+    /// Something that has been playing since `since`.
+    fn track(title: &str, since: Instant) -> DisplayView {
+        let mut view = active(title, "", 30);
+        if let DisplayView::Active { progress, .. } = &mut view {
+            *progress = Some(Progress {
+                position: Duration::ZERO,
+                since,
+                moving: true,
+                length: Duration::from_secs(224),
+            });
+        }
+        view
     }
 
     /// The columns that are lit in any of the rows.
@@ -617,6 +666,7 @@ mod tests {
                 volume_percent,
                 muted,
                 status: PlaybackStatus::Paused,
+                progress: None,
             },
             at,
         );
@@ -642,6 +692,62 @@ mod tests {
         assert_eq!(brightest(&player.frame(dimmed)), Some(9));
         player.set_view(active("SWR3", "", 31), dimmed);
         assert_eq!(player.frame(dimmed + VOLUME_SHOWN), fresh);
+    }
+
+    /// The length of the bright part of the progress bar.
+    fn bar(frame: &Frame) -> usize {
+        let row = &frame.bytes()[PROGRESS_TOP as usize * 64..][..64];
+        row.iter()
+            .flat_map(|pair| [pair >> 4, pair & 0xf])
+            .filter(|level| *level == NORMAL)
+            .count()
+    }
+
+    #[test]
+    fn the_bar_grows_by_a_pixel_at_a_time() {
+        let start = Instant::now();
+        let player = Player::new(track("Song", start), start);
+        assert_eq!(bar(&player.frame(start)), 0);
+        let mut now = start;
+        for length in 1..30 {
+            now = player.next_change(now).unwrap();
+            assert_eq!(bar(&player.frame(now)), length);
+        }
+        assert!(now.duration_since(start).abs_diff(Duration::from_secs(58)) < MILLISECOND);
+        // A bar needs nothing below it, and nothing without a length has one.
+        assert_eq!(
+            bar(&Player::new(active("SWR3", "", 30), start).frame(now)),
+            0
+        );
+    }
+
+    #[test]
+    fn the_bar_keeps_out_of_the_beat_of_scrolling_text() {
+        let start = Instant::now();
+        let plain = Player::new(active(LONG, "", 30), start);
+        let player = Player::new(track(LONG, start), start);
+        let mut now = start + SCROLL_REST;
+        for _ in 0..200 {
+            let next = player.next_change(now).unwrap();
+            assert_eq!(plain.next_change(now), Some(next));
+            now = next;
+        }
+        assert_eq!(bar(&player.frame(now)), 4);
+    }
+
+    #[test]
+    fn a_jump_moves_the_bar_and_leaves_the_text_and_the_dimming() {
+        let start = Instant::now();
+        let mut player = Player::new(track(LONG, start), start);
+        let at = start + SHIFT_AFTER * DIM_AFTER;
+        let before = player.frame(at);
+        let earlier = at.checked_sub(Duration::from_secs(100)).unwrap();
+        player.set_view(track(LONG, earlier), at);
+        let after = player.frame(at);
+        assert_ne!(after, before);
+        assert_eq!(lit(&after, 0..80), lit(&before, 0..80));
+        let brightest = |frame: &Frame| frame.bytes().iter().map(|pair| pair & 0xf).max();
+        assert_eq!(brightest(&after), Some(9), "still dimmed");
     }
 
     #[test]

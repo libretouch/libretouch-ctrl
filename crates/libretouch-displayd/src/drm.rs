@@ -12,7 +12,8 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use drm::buffer::{Buffer, DrmFourcc};
 use drm::control::{
@@ -47,6 +48,13 @@ pub struct Output {
     enabled: bool,
     /// The frame on the panel.
     shown: Option<Grey4Frame>,
+    /// Where the panel's contrast is set, if it can be.
+    contrast: Option<PathBuf>,
+    /// When all rows were sent last.
+    refreshed: Option<Instant>,
+    /// In percent, and whether the panel has it.
+    brightness: u8,
+    brightness_set: bool,
 }
 
 #[derive(Debug)]
@@ -180,6 +188,10 @@ impl Output {
             atomic,
             enabled: false,
             shown: None,
+            contrast: contrast_file(path),
+            refreshed: None,
+            brightness: 100,
+            brightness_set: false,
         })
     }
 
@@ -189,11 +201,11 @@ impl Output {
         self.ensure_connected()?;
         // Forgotten until this one is up, so a failure is followed by a whole
         // frame.
-        let shown = self.shown.take();
+        let shown = self.shown.take().filter(|_| !self.refresh_due());
         if let Some(rows) = frame.changed_rows(shown.as_ref()) {
             // The only place XRGB8888 appears. See frame.rs on why the wire
             // format is 4bpp and this conversion exists.
-            let pixels = frame.to_xrgb8888(rows.clone());
+            let pixels = frame.to_xrgb8888(rows.clone(), self.brightness);
             let pitch = self.buffer.pitch() as usize;
             let row_bytes = DISPLAY_WIDTH as usize * BYTES_PER_PIXEL;
             let mut mapping = self
@@ -222,8 +234,58 @@ impl Output {
             self.card
                 .dirty_framebuffer(self.framebuffer, &[damage(&rows)])
                 .map_err(|error| DisplayError::from_io("publish framebuffer", &error))?;
+            if rows.len() == DISPLAY_HEIGHT as usize {
+                self.refreshed = Some(Instant::now());
+            }
         }
         self.shown = Some(frame.clone());
+        Ok(())
+    }
+
+    /// Whether a whole frame is to be sent, no matter what changed. The panel
+    /// cannot tell when it understood something wrong, and would keep the
+    /// result in the rows that do not change.
+    fn refresh_due(&self) -> bool {
+        self.refreshed
+            .is_none_or(|refreshed| refreshed.elapsed() >= REFRESH_INTERVAL)
+    }
+
+    pub fn brightness(&self) -> u8 {
+        self.brightness
+    }
+
+    /// Set the brightness in percent; a panel that is off gets it when it is
+    /// switched on.
+    ///
+    /// Both the panel's contrast and the pixels are reduced: at the lowest
+    /// contrast the panel is still bright, and the pixels alone have only 16
+    /// levels. The driver does not guard its commands against each other, so
+    /// nothing may set the contrast while a frame is sent; nothing does,
+    /// because both happen here.
+    pub fn set_brightness(&mut self, percent: u8) -> Result<(), DisplayError> {
+        if self.brightness == percent {
+            return Ok(());
+        }
+        self.brightness = percent;
+        self.brightness_set = false;
+        if !self.enabled {
+            return Ok(());
+        }
+        let applied = self.apply_brightness();
+        if let Some(frame) = self.shown.take() {
+            self.show(&frame)?;
+        }
+        applied.map_err(|error| DisplayError::from_io("set the contrast", &error))
+    }
+
+    fn apply_brightness(&mut self) -> io::Result<()> {
+        if self.brightness_set {
+            return Ok(());
+        }
+        if let Some(file) = &self.contrast {
+            std::fs::write(file, contrast(self.brightness).to_string())?;
+        }
+        self.brightness_set = true;
         Ok(())
     }
 
@@ -342,6 +404,9 @@ impl Output {
                 .map_err(|error| DisplayError::from_io("legacy modeset", &error))?;
         }
         self.enabled = true;
+        if let Err(error) = self.apply_brightness() {
+            tracing::warn!(%error, "the brightness could not be set");
+        }
         Ok(())
     }
 
@@ -477,6 +542,31 @@ fn prepare_atomic(
 
 const BYTES_PER_PIXEL: usize = 4;
 
+/// At most this long, plus the time until the next frame, does the panel show
+/// something that was never sent. Even a still picture moves once a minute.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(50);
+
+/// The contrast at full brightness, which is also the driver's default.
+const FULL_CONTRAST: u32 = 127;
+
+/// The contrast for a brightness in percent. Squared, because the light is in
+/// proportion to the contrast, but does not look like it.
+fn contrast(percent: u8) -> u32 {
+    let percent = u32::from(percent);
+    (FULL_CONTRAST * percent * percent).div_ceil(100 * 100)
+}
+
+/// The contrast control that belongs to the same device as a DRM card.
+fn contrast_file(card: &Path) -> Option<PathBuf> {
+    let device = |class: &Path| std::fs::canonicalize(class.join("device")).ok();
+    let panel = device(&Path::new("/sys/class/drm").join(card.file_name()?))?;
+    let found = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|path| device(path).as_ref() == Some(&panel))?;
+    Some(found.join("brightness"))
+}
+
 /// Damage rectangle covering the whole panel.
 ///
 /// Every present rewrites the entire framebuffer, so there is no partial
@@ -550,4 +640,14 @@ fn plane_is_primary(card: &Card, plane: plane::Handle) -> bool {
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_contrast_rises_with_the_brightness_and_never_reaches_zero() {
+        assert_eq!([1, 10, 50, 100].map(contrast), [1, 2, 32, 127]);
+    }
 }

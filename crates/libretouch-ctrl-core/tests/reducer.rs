@@ -672,7 +672,7 @@ fn plugin_wake_never_sends_resume_or_play() {
     state.operating_mode = OperatingMode::Standby;
     state.playback.suspended = false;
     state.amplifier = AmplifierState::Standby;
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -702,7 +702,7 @@ fn plugin_wake_completes_on_the_amplifier_alone() {
     state.playback.suspended = true;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -725,7 +725,7 @@ fn a_device_woken_by_a_plugin_can_be_sent_back_to_standby() {
     state.playback.suspended = true;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let woken = reduce(
         started.state,
@@ -768,7 +768,7 @@ fn a_plugin_wake_that_finds_nothing_playing_re_arms_the_idle_timer() {
     state.operating_mode = OperatingMode::Standby;
     state.amplifier = AmplifierState::Standby;
 
-    let started = reduce(state, Event::SourcePluginActivated, policy());
+    let started = reduce(state, Event::SourceActivated, policy());
     let operation = operation(&started.state);
     let complete = reduce(
         started.state,
@@ -914,6 +914,48 @@ fn repeated_volume_adjustments_accumulate_before_io_completes() {
             .effects
             .contains(&Effect::Batahola(BataholaCommand::SetVolume(0.7)))
     );
+}
+
+#[test]
+fn volume_keys_move_to_the_next_multiple_of_the_step() {
+    use libretouch_ctrl_core::VolumeDirection::{Down, Up};
+    let policy = Policy {
+        volume_step: 0.05,
+        ..policy()
+    };
+    for (volume, direction, expected) in [
+        (0.32, Up, 0.35),
+        (0.32, Down, 0.3),
+        (0.34, Up, 0.35),
+        (0.3, Up, 0.35),
+        (0.3, Down, 0.25),
+        // 30 % as a player with 127 volume steps reports it.
+        (38.0 / 127.0, Up, 0.35),
+        (38.0 / 127.0, Down, 0.25),
+        (0.03, Down, 0.0),
+        (0.0, Down, 0.0),
+        (0.98, Up, 1.0),
+        (1.0, Up, 1.0),
+        (1.0, Down, 0.95),
+    ] {
+        let mut state = active(PlaybackStatus::Playing);
+        state.playback.volume = volume;
+        let result = reduce(
+            state,
+            Event::Command {
+                origin: CommandOrigin::Keypad,
+                command: Command::AdjustVolume(direction),
+            },
+            policy,
+        );
+        assert!(
+            result
+                .effects
+                .contains(&Effect::Batahola(BataholaCommand::SetVolume(expected))),
+            "{volume} {direction:?}: {:?}",
+            result.effects
+        );
+    }
 }
 
 #[test]
@@ -1076,7 +1118,7 @@ fn nothing_wakes_a_device_that_is_shutting_down() {
         CommandOrigin::Keypad,
     );
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
-    let result = reduce(result.state, Event::SourcePluginActivated, policy());
+    let result = reduce(result.state, Event::SourceActivated, policy());
     assert_eq!(result.state.operating_mode, OperatingMode::Standby);
 }
 
@@ -1326,4 +1368,57 @@ fn the_join_code_stays_out_of_the_log() {
         code: "WIFI:T:WPA;S:x;P:secret;;".into(),
     };
     assert!(!format!("{view:?}").contains("secret"));
+}
+
+#[test]
+fn the_night_sets_the_maximum_volume_whenever_batahola_needs_to_know() {
+    let maxima = |reduction: &libretouch_ctrl_core::Reduction| {
+        reduction
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Batahola(BataholaCommand::SetMaxVolume(max)) => Some(*max),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let night = libretouch_ctrl_core::NightMode {
+        enabled: true,
+        volume: 60,
+        ..Default::default()
+    };
+    let set = command(
+        active(PlaybackStatus::Playing),
+        Command::SetNightMode(night.clone()),
+        CommandOrigin::Bus,
+    );
+    assert!(maxima(&set).is_empty(), "the time is not known yet");
+    assert!(
+        set.effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(p) if p.night == night))
+    );
+
+    let half = reduce(set.state, Event::NightLevel(50), policy());
+    assert_eq!(maxima(&half), [0.8]);
+    assert!(half.effects.contains(&Effect::Render));
+
+    let playback = half.state.playback.clone();
+    let gone = PlaybackMirror {
+        connected: false,
+        ..playback.clone()
+    };
+    let gone = reduce(half.state, Event::PlaybackObserved(gone), policy());
+    assert!(maxima(&gone).is_empty());
+    let later = reduce(gone.state, Event::NightLevel(100), policy());
+    assert!(maxima(&later).is_empty());
+    let back = reduce(later.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(maxima(&back), [0.6]);
+
+    let bad = libretouch_ctrl_core::NightMode {
+        volume: 0,
+        ..night.clone()
+    };
+    let bad = command(back.state, Command::SetNightMode(bad), CommandOrigin::Bus);
+    assert_eq!(bad.state.night, night);
 }

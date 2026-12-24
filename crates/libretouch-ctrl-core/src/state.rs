@@ -27,7 +27,7 @@ pub enum OperatingMode {
 pub enum WakeCause {
     PowerButton,
     Api,
-    SourcePlugin,
+    Source,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -77,6 +77,34 @@ impl PlaybackMirror {
         self.available_sources
             .retain(|source, _| !source.trim().is_empty());
     }
+
+    /// Change the status at `now`. The position stands still unless playing.
+    pub fn set_status(&mut self, status: PlaybackStatus, now: Duration) {
+        if let Some(anchor) = self.position {
+            self.position = Some(PositionAnchor {
+                position: anchor.at(now, self.status),
+                observed_at: now,
+            });
+        }
+        self.status = status;
+    }
+
+    /// Note that playback is at `position` at `now`. Returns whether that is
+    /// news, or just where it had to be by then.
+    pub fn observe_position(&mut self, position: Duration, now: Duration) -> bool {
+        const TOLERANCE: Duration = Duration::from_millis(750);
+        if self
+            .position
+            .is_some_and(|anchor| anchor.at(now, self.status).abs_diff(position) <= TOLERANCE)
+        {
+            return false;
+        }
+        self.position = Some(PositionAnchor {
+            position,
+            observed_at: now,
+        });
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,6 +112,18 @@ pub struct PositionAnchor {
     pub position: Duration,
     /// Monotonic time since the daemon's process-local epoch.
     pub observed_at: Duration,
+}
+
+impl PositionAnchor {
+    /// The position at `now`, if the status has been the same since.
+    #[must_use]
+    pub fn at(self, now: Duration, status: PlaybackStatus) -> Duration {
+        if status == PlaybackStatus::Playing {
+            self.position + now.saturating_sub(self.observed_at)
+        } else {
+            self.position
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -302,6 +342,10 @@ pub struct DeviceState {
     /// Seconds without playback before standby, zero for never; `None` until
     /// one is set, which leaves it to the configuration.
     pub standby_after: Option<u32>,
+    pub night: crate::NightMode,
+    /// How far into the night it is, in percent; `None` until the clock was
+    /// read.
+    pub night_level: Option<u8>,
     pub confirmation: Option<ConfirmationSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
@@ -340,6 +384,8 @@ impl Default for DeviceState {
             presets: std::array::from_fn(|_| None),
             device_name: None,
             standby_after: None,
+            night: crate::NightMode::default(),
+            night_level: None,
             confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,

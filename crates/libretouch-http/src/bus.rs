@@ -4,22 +4,23 @@
 //! Each watches its daemon's `PropertiesChanged` (and signals) and turns them
 //! into resource names for the event stream.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
-use libretouch_control_ipc::{ControlProxy, PresetEntry, mode, wifi};
+use libretouch_control_ipc::{ControlProxy, NightMode, PresetEntry, mode, wifi};
 use tokio::sync::broadcast;
-use zbus::Connection;
 use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
+use zbus::{Connection, Variant};
 
 use crate::batahola::{self, capability};
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
-    Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView, PresetView,
-    SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView, WifiState, WifiView,
+    NightView, Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView,
+    PresetView, SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView,
+    WifiState, WifiView,
 };
 
 /// Map a D-Bus failure onto what the API reports. By value, to fit
@@ -60,12 +61,13 @@ fn port_error(error: zbus::Error) -> PortError {
 /// Forward `PropertiesChanged` of `interface` on `destination`/`path` as
 /// resource names, and `all` of them when a new process takes `destination`:
 /// a restarted daemon starts from its own state without announcing it.
+/// `map` gets each property with its value, if the signal carries one.
 async fn watch_properties(
     connection: Connection,
     destination: &'static str,
     path: &'static str,
     interface: &'static str,
-    map: fn(&str) -> &'static [&'static str],
+    map: impl Fn(&str, Option<&Variant<'_>>) -> &'static [&'static str] + Send,
     all: &'static [&'static str],
     changed: broadcast::Sender<&'static str>,
 ) {
@@ -113,18 +115,13 @@ async fn watch_properties(
         if args.interface_name() != &wanted {
             continue;
         }
-        let names: Vec<String> = args
-            .changed_properties()
-            .keys()
-            .map(ToString::to_string)
-            .chain(
-                args.invalidated_properties()
-                    .iter()
-                    .map(ToString::to_string),
-            )
-            .collect();
-        for name in names {
-            for resource in map(&name) {
+        let with_value = args.changed_properties().iter();
+        let without = args.invalidated_properties().iter();
+        for (name, value) in with_value
+            .map(|(name, value)| (*name, Some(value)))
+            .chain(without.map(|name| (*name, None)))
+        {
+            for resource in map(name, value) {
                 let _ = changed.send(resource);
             }
         }
@@ -143,6 +140,7 @@ pub struct CtrlBus {
 fn ctrl_resources(property: &str) -> &'static [&'static str] {
     match property {
         "Mode" | "StandbyAfter" => &["power"],
+        "NightMode" => &["night"],
         "DeviceName" | "HasDisplay" => &["device"],
         "Presets" => &["presets"],
         "BluetoothPairing" => &["bluetooth"],
@@ -167,8 +165,8 @@ impl CtrlBus {
             libretouch_control_ipc::BUS_NAME,
             libretouch_control_ipc::OBJECT_PATH,
             libretouch_control_ipc::INTERFACE,
-            ctrl_resources,
-            &["device", "power", "presets", "bluetooth", "wifi"],
+            |property, _| ctrl_resources(property),
+            &["device", "power", "night", "presets", "bluetooth", "wifi"],
             bus.changed.clone(),
         ));
         let mut results = bus.proxy.receive_confirmation_result().await?;
@@ -183,6 +181,24 @@ impl CtrlBus {
         });
         Ok(bus)
     }
+}
+
+/// Minutes after midnight as `HH:MM`, and back.
+fn clock_time(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn minutes(time: &str) -> PortResult<u16> {
+    time.split_once(':')
+        .filter(|parts| {
+            [parts.0, parts.1]
+                .iter()
+                .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .and_then(|(hours, minutes)| Some((hours.parse().ok()?, minutes.parse().ok()?)))
+        .filter(|&(hours, minutes): &(u16, u16)| hours < 24 && minutes < 60)
+        .map(|(hours, minutes)| hours * 60 + minutes)
+        .ok_or_else(|| PortError::Invalid("a time must be HH:MM".into()))
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -247,6 +263,34 @@ impl Device for CtrlBus {
     async fn set_standby_after(&self, seconds: u32) -> PortResult<()> {
         self.proxy
             .set_standby_after(seconds)
+            .await
+            .map_err(port_error)
+    }
+
+    async fn night(&self) -> PortResult<NightView> {
+        let night = self.proxy.night_mode().await.map_err(port_error)?;
+        Ok(NightView {
+            enabled: night.enabled,
+            start: clock_time(night.start),
+            end: clock_time(night.end),
+            fade_min: night.fade,
+            brightness: night.brightness,
+            volume: night.volume,
+            time_zone: non_empty(night.time_zone),
+        })
+    }
+
+    async fn set_night(&self, night: NightView) -> PortResult<()> {
+        self.proxy
+            .set_night_mode(NightMode {
+                enabled: night.enabled,
+                start: minutes(&night.start)?,
+                end: minutes(&night.end)?,
+                fade: night.fade_min,
+                brightness: night.brightness,
+                volume: night.volume,
+                time_zone: night.time_zone.unwrap_or_default(),
+            })
             .await
             .map_err(port_error)
     }
@@ -371,12 +415,50 @@ impl Device for CtrlBus {
 #[derive(Debug)]
 pub struct BataholaBus {
     proxy: batahola::ControlProxy<'static>,
-    /// Last reported position, in ms; `u64::MAX` for none.
-    position_ms: Arc<AtomicU64>,
+    progress: Arc<Mutex<Progress>>,
     changed: broadcast::Sender<&'static str>,
 }
 
-const NO_POSITION: u64 = u64::MAX;
+/// Where playback is, from the last time Batahola said so.
+#[derive(Clone, Copy, Debug)]
+struct Progress {
+    position: Option<Duration>,
+    since: Instant,
+    /// Whether it goes on from there.
+    moving: bool,
+}
+
+impl Progress {
+    /// Browsers go on by themselves, so they need to hear of nothing less.
+    const TOLERANCE: Duration = Duration::from_millis(750);
+
+    fn at(&self, now: Instant) -> Option<Duration> {
+        let gone = if self.moving {
+            now.saturating_duration_since(self.since)
+        } else {
+            Duration::ZERO
+        };
+        Some(self.position? + gone)
+    }
+
+    fn set_moving(&mut self, moving: bool, now: Instant) {
+        if moving != self.moving {
+            *self = Self {
+                position: self.at(now),
+                since: now,
+                moving,
+            };
+        }
+    }
+
+    /// Returns whether playback is not where it had to be.
+    fn observe(&mut self, position: Duration, now: Instant) -> bool {
+        let expected = self.at(now);
+        self.position = Some(position);
+        self.since = now;
+        expected.is_none_or(|expected| expected.abs_diff(position) > Self::TOLERANCE)
+    }
+}
 
 fn batahola_resources(property: &str) -> &'static [&'static str] {
     match property {
@@ -396,15 +478,28 @@ impl BataholaBus {
             .await?;
         let bus = Arc::new(Self {
             proxy,
-            position_ms: Arc::new(AtomicU64::new(NO_POSITION)),
+            progress: Arc::new(Mutex::new(Progress {
+                position: None,
+                since: Instant::now(),
+                moving: false,
+            })),
             changed: broadcast::channel(64).0,
         });
+        let progress = Arc::clone(&bus.progress);
         tokio::spawn(watch_properties(
             connection.clone(),
             batahola::DAEMON_BUS_NAME,
             batahola::DAEMON_OBJECT_PATH,
             batahola::CONTROL_INTERFACE,
-            batahola_resources,
+            move |property, value| {
+                if property == "Status"
+                    && let Some(value) = value.and_then(|value| u8::try_from(value).ok())
+                {
+                    let playing = status(value) == PlaybackStatus::Playing;
+                    lock(&progress).set_moving(playing, Instant::now());
+                }
+                batahola_resources(property)
+            },
             &["playback", "volume", "sound", "sources"],
             bus.changed.clone(),
         ));
@@ -417,17 +512,22 @@ impl BataholaBus {
         });
         let mut positions = bus.proxy.receive_position_changed().await?;
         let changed = bus.changed.clone();
-        let position = Arc::clone(&bus.position_ms);
+        let progress = Arc::clone(&bus.progress);
         tokio::spawn(async move {
             while let Some(signal) = positions.next().await {
-                if let Ok(args) = signal.args() {
-                    position.store(*args.position_us() / 1000, Ordering::Relaxed);
+                let Ok(args) = signal.args() else { continue };
+                let position = Duration::from_micros(*args.position_us());
+                if lock(&progress).observe(position, Instant::now()) {
                     let _ = changed.send("playback");
                 }
             }
         });
         Ok(bus)
     }
+}
+
+fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
+    progress.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn status(value: u8) -> PlaybackStatus {
@@ -479,9 +579,16 @@ impl Player for BataholaBus {
         let proxy = &self.proxy;
         let track = batahola::decode(&proxy.metadata().await.map_err(port_error)?);
         let source = non_empty(proxy.active_source().await.map_err(port_error)?);
-        let position = self.position_ms.load(Ordering::Relaxed);
+        let status = status(proxy.status().await.map_err(port_error)?);
+        let position = {
+            let now = Instant::now();
+            let mut progress = lock(&self.progress);
+            // Usually known from the change already, but not after a restart.
+            progress.set_moving(status == PlaybackStatus::Playing, now);
+            progress.at(now)
+        };
         Ok(PlaybackView {
-            status: status(proxy.status().await.map_err(port_error)?),
+            status,
             source,
             track: TrackView {
                 id: track.id.clone(),
@@ -492,7 +599,10 @@ impl Player for BataholaBus {
                 duration_ms: track.duration.map(millis),
                 live: track.duration.is_none(),
             },
-            position_ms: (position != NO_POSITION).then_some(position),
+            // Without a length there is nothing for it to be a position in.
+            position_ms: track
+                .duration
+                .and_then(|duration| Some(millis(position?.min(duration)))),
         })
     }
 
@@ -633,6 +743,39 @@ impl Player for BataholaBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_of_the_day_are_written_and_read() {
+        for (count, time) in [(0, "00:00"), (425, "07:05"), (1439, "23:59")] {
+            assert_eq!(clock_time(count), time);
+            assert_eq!(minutes(time).unwrap(), count);
+        }
+        for bad in ["", "7:05", "24:00", "12:60", "12:3x", "+1:00", "12:00:00"] {
+            assert!(minutes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn progress_stands_still_unless_playing_and_reports_only_jumps() {
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        let mut progress = Progress {
+            position: None,
+            since: start,
+            moving: false,
+        };
+        progress.set_moving(true, start);
+        assert_eq!(progress.at(start + second), None);
+        assert!(progress.observe(second * 10, start));
+        assert_eq!(progress.at(start + second * 5), Some(second * 15));
+        assert!(!progress.observe(second * 15, start + second * 5));
+        assert!(progress.observe(second * 90, start + second * 6));
+
+        progress.set_moving(false, start + second * 8);
+        assert_eq!(progress.at(start + second * 1000), Some(second * 92));
+        progress.set_moving(true, start + second * 1000);
+        assert_eq!(progress.at(start + second * 1001), Some(second * 93));
+    }
 
     #[test]
     fn daemon_errors_map_onto_api_errors() {

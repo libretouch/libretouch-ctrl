@@ -51,8 +51,14 @@ Mode changes can also be achieved via push-buttons, IR remote, or network APIs.
 
 ## Settings
 
-The device name, the time until standby, bass, presets, radio stations and
-Wi-Fi are set in the browser app. A settings menu on the display is planned.
+The device name, the time until standby, night mode, bass, presets, radio
+stations and Wi-Fi are set in the browser app. A settings menu on the display is planned.
+
+Night mode dims the display between two times of the day and makes the speaker
+quieter: it lowers what full volume stands for, so the volume keeps its number
+and every setting is quieter. Both fade in and out over a time that can be set.
+The time zone comes from the browser that sets it. After booting it is day until
+the clock was set from the network.
 
 ## Wi-Fi
 
@@ -96,6 +102,9 @@ the preset data.
 The display shows the current track, or the codes and instructions for
 pairing, Wi-Fi setup and connecting a browser. In standby it is off.
 
+Below something with a known length, a bar shows how far it has played. The
+radio has none.
+
 A title or name too long for it scrolls through twice and then rests at its
 beginning. A change of the volume shows for two seconds. To protect the panel,
 a picture that stays the same moves by a pixel every minute and is dimmed after
@@ -108,6 +117,9 @@ increase volume, decrease volume, thumbs up, thumbs down, aux/bluetooth. These
 button presses enter the coordinator's normal command path. The two feedback
 keys are recognized as physical activity but remain reserved until Batahola
 defines a corresponding rating command.
+
+The volume keys move to the next multiple of `volume_step` (5 % by default): from
+32 %, up leads to 35 % and down to 30 %.
 
 The power button switches the devices between standby and active mode. On
 switching to standby mode, playback is paused in the audio player.

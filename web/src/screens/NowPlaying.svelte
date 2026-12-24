@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import PresetSlots from '../lib/PresetSlots.svelte';
-  import { api, clock } from '../lib/api';
+  import Progress from '../lib/Progress.svelte';
+  import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
   import { notice } from '../lib/notice.svelte';
 
@@ -54,9 +55,7 @@
       {#if playback?.track.artist}<p class="ellipsis">{playback.track.artist}</p>{/if}
       {#if playback?.track.album}<p class="muted ellipsis">{playback.track.album}</p>{/if}
       {#if playback?.track.duration_ms && playback.position_ms !== null}
-        <p class="muted">
-          {clock(playback.position_ms)} / {clock(playback.track.duration_ms)}
-        </p>
+        <Progress {playback} length={playback.track.duration_ms} />
       {:else if playback?.status === 'buffering'}
         <p class="muted">Connecting…</p>
       {:else if playback?.track.live && playback.status !== 'stopped'}

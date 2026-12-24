@@ -19,9 +19,10 @@ use tokio::sync::{Notify, broadcast};
 use crate::ports::{Device, Player};
 
 /// Every resource the stream carries, in the order a new stream gets them.
-pub const RESOURCES: [&str; 9] = [
+pub const RESOURCES: [&str; 10] = [
     "device",
     "power",
+    "night",
     "playback",
     "volume",
     "sound",
@@ -45,6 +46,7 @@ pub async fn read(name: &str, device: &dyn Device, player: &dyn Player) -> Optio
     let value = match name {
         "device" => serde_json::to_value(device.device().await.ok()?),
         "power" => serde_json::to_value(device.power().await.ok()?),
+        "night" => serde_json::to_value(device.night().await.ok()?),
         "presets" => serde_json::to_value(device.presets().await.ok()?),
         "bluetooth" => serde_json::to_value(device.bluetooth().await.ok()?),
         "wifi" => serde_json::to_value(device.wifi().await.ok()?),

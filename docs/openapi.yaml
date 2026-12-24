@@ -81,6 +81,33 @@ paths:
         "200": { $ref: "#/components/responses/Power" }
         default: { $ref: "#/components/responses/Problem" }
 
+  /night:
+    get:
+      summary: Night mode
+      responses:
+        "200": { $ref: "#/components/responses/Night" }
+        default: { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Change night mode; what is left out stays as it is
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean }
+                start: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "When it begins to fade in, HH:MM in the time zone" }
+                end: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "When it begins to fade out; not the same as start" }
+                fade_min: { type: integer, minimum: 1, maximum: 60, description: "Minutes it takes to fade in and out" }
+                brightness: { type: integer, minimum: 1, maximum: 100, description: "The display's brightness at night, in percent of the usual one" }
+                volume: { type: integer, minimum: 10, maximum: 100, description: "What full volume stands for at night, in percent; every volume is reduced in proportion and keeps its number" }
+                time_zone: { type: string, description: "IANA name, such as Europe/Berlin; UTC until one is set" }
+      responses:
+        "200": { $ref: "#/components/responses/Night" }
+        default: { $ref: "#/components/responses/Problem" }
+
   /playback:
     get:
       summary: What is playing
@@ -582,6 +609,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Power" }
+    Night:
+      description: Night mode
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Night" }
     Volume:
       description: Volume
       content:
@@ -645,6 +677,17 @@ components:
       properties:
         mode: { type: string, enum: [starting, active, standby] }
         standby_after_s: { type: integer, description: "Seconds without playback before standby; 0 for never" }
+    Night:
+      type: object
+      required: [enabled, start, end, fade_min, brightness, volume, time_zone]
+      properties:
+        enabled: { type: boolean }
+        start: { type: string }
+        end: { type: string }
+        fade_min: { type: integer }
+        brightness: { type: integer }
+        volume: { type: integer }
+        time_zone: { type: [string, "null"] }
     Track:
       type: object
       properties:

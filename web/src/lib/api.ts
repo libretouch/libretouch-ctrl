@@ -10,6 +10,7 @@ import type {
   EnrollmentState,
   Item,
   Mode,
+  Night,
   Preset,
   Sound,
   Volume,
@@ -76,6 +77,7 @@ export class Api {
     this.request<unknown>('PUT', '/power', { mode });
   setStandbyAfter = (standby_after_s: number) =>
     this.request<unknown>('PATCH', '/power', { standby_after_s });
+  setNight = (change: Partial<Night>) => this.request<Night>('PATCH', '/night', change);
   transport = (action: 'play' | 'pause' | 'stop' | 'next' | 'previous') =>
     this.request<void>('POST', `/playback/${action}`);
   seek = (position_ms: number) =>

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::clients::{ClientKind, ClientStore};
 use crate::enroll::{EnrollError, Enrollments, Poll};
 use crate::events::Streams;
-use crate::ports::{BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, Player, Transport};
+use crate::ports::{BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, NightView, Player, Transport};
 use crate::problem::Problem;
 
 /// Name of the browser session cookie.
@@ -117,6 +117,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/power",
             get(get_power).put(put_power).patch(patch_power),
         )
+        .route("/api/v1/night", get(get_night).patch(patch_night))
         .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/playback/{action}", post(post_playback))
         .route("/api/v1/volume", get(get_volume).patch(patch_volume))
@@ -292,6 +293,42 @@ async fn patch_power(
         state.device.set_standby_after(seconds).await?;
     }
     get_power(State(state)).await
+}
+
+async fn get_night(State(state): State<AppState>) -> Result<Response, Problem> {
+    Ok(Json(state.device.night().await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NightPatch {
+    enabled: Option<bool>,
+    start: Option<String>,
+    end: Option<String>,
+    fade_min: Option<u16>,
+    brightness: Option<u8>,
+    volume: Option<u8>,
+    time_zone: Option<String>,
+}
+
+async fn patch_night(
+    State(state): State<AppState>,
+    Body(patch): Body<NightPatch>,
+) -> Result<Response, Problem> {
+    let old = state.device.night().await?;
+    state
+        .device
+        .set_night(NightView {
+            enabled: patch.enabled.unwrap_or(old.enabled),
+            start: patch.start.unwrap_or(old.start),
+            end: patch.end.unwrap_or(old.end),
+            fade_min: patch.fade_min.unwrap_or(old.fade_min),
+            brightness: patch.brightness.unwrap_or(old.brightness),
+            volume: patch.volume.unwrap_or(old.volume),
+            time_zone: patch.time_zone.or(old.time_zone),
+        })
+        .await?;
+    get_night(State(state)).await
 }
 
 // --- playback, volume, sound --------------------------------------------
@@ -856,6 +893,8 @@ pub const ROUTES: &[&str] = &[
     "GET /api/v1/power",
     "PUT /api/v1/power",
     "PATCH /api/v1/power",
+    "GET /api/v1/night",
+    "PATCH /api/v1/night",
     "GET /api/v1/playback",
     "POST /api/v1/playback/{action}",
     "GET /api/v1/volume",

@@ -40,6 +40,7 @@ pub enum Command {
     SetDeviceName(String),
     /// Seconds without playback before standby; zero for never.
     SetStandbyAfter(u32),
+    SetNightMode(crate::NightMode),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

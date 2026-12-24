@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use libretouch_ctrl_core::{
-    DeviceState, EffectError, Event, OperatingMode, PlaybackStatus, WifiSetupView,
+    DeviceState, EffectError, Event, OperatingMode, PlaybackMirror, PlaybackStatus, WifiSetupView,
 };
 use thiserror::Error;
 use tokio::sync::watch;
@@ -18,6 +18,54 @@ use crate::config::DisplayConfig;
 use crate::coordinator::CoordinatorHandle;
 use scene::Player;
 pub use surface::Frame;
+
+/// Where playback is in something with a length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    /// Where it was at `since`.
+    position: Duration,
+    since: Instant,
+    /// Whether it goes on from there.
+    moving: bool,
+    length: Duration,
+}
+
+impl Progress {
+    fn from_playback(playback: &PlaybackMirror) -> Option<Self> {
+        let length = playback
+            .metadata
+            .duration
+            .filter(|length| !length.is_zero())?;
+        let anchor = playback.position?;
+        Some(Self {
+            position: anchor.position,
+            since: crate::batahola::epoch() + anchor.observed_at,
+            moving: playback.status == PlaybackStatus::Playing,
+            length,
+        })
+    }
+
+    /// How many of `steps` equal parts are over.
+    fn step(&self, steps: u32, now: Instant) -> u32 {
+        let mut position = self.position;
+        if self.moving {
+            position += now.saturating_duration_since(self.since);
+        }
+        let step = position.as_nanos() * u128::from(steps) / self.length.as_nanos();
+        u32::try_from(step).unwrap_or(steps).min(steps)
+    }
+
+    /// When the next part is over.
+    fn next_step(&self, steps: u32, now: Instant) -> Option<Instant> {
+        let next = self.step(steps, now) + 1;
+        if !self.moving || next > steps {
+            return None;
+        }
+        // Rounded up, to be past the edge.
+        let at = self.length * next / steps + Duration::from_micros(1);
+        self.since.checked_add(at.checked_sub(self.position)?)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DisplayView {
@@ -35,6 +83,7 @@ pub enum DisplayView {
         volume_percent: u8,
         muted: bool,
         status: PlaybackStatus,
+        progress: Option<Progress>,
     },
     Standby,
     BluetoothPairing {
@@ -98,7 +147,16 @@ impl DisplayView {
             volume_percent: volume_percent(playback.volume),
             muted: playback.muted,
             status: playback.status,
+            progress: Progress::from_playback(playback),
         }
+    }
+}
+
+/// How bright a view is. At night too, a phone has to be able to read a code.
+fn brightness(state: &DeviceState, view: &DisplayView) -> u8 {
+    match view {
+        DisplayView::WifiSetup(_) => 100,
+        _ => state.night.brightness_at(state.night_level.unwrap_or(0)),
     }
 }
 
@@ -124,8 +182,13 @@ fn effect_error(error: &DisplayError) -> EffectError {
 
 #[async_trait]
 pub trait DisplayPort: Send + 'static {
-    async fn show(&mut self, frame: Frame) -> Result<(), DisplayError>;
+    /// Show a frame at the given time, or now. One for now replaces those
+    /// that are still waiting for their time.
+    async fn show(&mut self, frame: Frame, at: Option<Instant>) -> Result<(), DisplayError>;
     async fn blank(&mut self) -> Result<(), DisplayError>;
+    /// Set the brightness in percent of the usual one. It stays until it is
+    /// set again, and has no effect on the frames themselves.
+    async fn set_brightness(&mut self, percent: u8);
 }
 
 #[derive(Clone, Debug)]
@@ -168,19 +231,29 @@ pub fn spawn(
     ))
 }
 
-/// Play the picture's own changes until one cannot be shown. Never returns
-/// while nothing is on the panel.
+/// How long before its time a frame is sent. It covers the moments in which
+/// this program or the connection is slow.
+const AHEAD: Duration = Duration::from_millis(175);
+
+/// Send the picture's own changes ahead of time, from the one shown at `shown`
+/// on, until one cannot be sent. Never returns while nothing is on the panel.
 ///
 /// It can be dropped at any point: a frame depends only on the view and the
-/// time.
-async fn animate(port: &mut dyn DisplayPort, player: &Player, shown: bool) -> Option<()> {
-    let mut now = Instant::now();
-    while shown && let Some(change) = player.next_change(now) {
-        tokio::time::sleep_until(change.into()).await;
-        now = Instant::now();
-        if port.show(player.frame(now)).await.is_err() {
+/// time, and the next frame for now replaces what was sent ahead.
+async fn animate(
+    port: &mut dyn DisplayPort,
+    player: &Player,
+    shown: Option<Instant>,
+) -> Option<()> {
+    let mut last = shown;
+    while let Some(change) = last.and_then(|last| player.next_change(last)) {
+        if let Some(send) = change.checked_sub(AHEAD) {
+            tokio::time::sleep_until(send.into()).await;
+        }
+        if port.show(player.frame(change), Some(change)).await.is_err() {
             return Some(());
         }
+        last = Some(change);
     }
     std::future::pending().await
 }
@@ -199,7 +272,7 @@ async fn run_worker(
     // logged and otherwise ignored: a broken splash must not stop the device
     // from working.
     if !splash.is_zero() {
-        match port.show(player.frame(Instant::now())).await {
+        match port.show(player.frame(Instant::now()), None).await {
             Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
             // Warn, not error: on a device built without an OLED the display
             // server exits at boot and every present fails for the life of the
@@ -221,8 +294,9 @@ async fn run_worker(
     // display-less device logs one every `max_backoff` for as long as it is
     // powered on, which buries everything else in the journal.
     let mut failing = false;
-    // The state on the panel, once there is one: only then does it move.
-    let mut shown: Option<DeviceState> = None;
+    // The state on the panel and since when, once there is one: only then does
+    // it move.
+    let mut shown: Option<(DeviceState, Instant)> = None;
     loop {
         let mut pending = tokio::select! {
             changed = receiver.changed() => {
@@ -231,7 +305,9 @@ async fn run_worker(
                 }
                 receiver.borrow_and_update().clone()
             }
-            Some(()) = animate(port.as_mut(), &player, shown.is_some()) => shown.take(),
+            Some(()) = animate(port.as_mut(), &player, shown.as_ref().map(|(_, at)| *at)) => {
+                shown.take().map(|(state, _)| state)
+            }
         };
         while let Some(state) = pending.take() {
             shown = None;
@@ -243,11 +319,12 @@ async fn run_worker(
             // can be told apart from the journal alone.
             tracing::debug!(revision, blank, ?view, "presenting");
             let now = Instant::now();
+            port.set_brightness(brightness(&state, &view)).await;
             player.set_view(view, now);
             let result = if blank {
                 port.blank().await
             } else {
-                port.show(player.frame(now)).await
+                port.show(player.frame(now), None).await
             };
             let failed = result.is_err();
             if let Err(error) = &result {
@@ -280,7 +357,7 @@ async fn run_worker(
                     failing = false;
                 }
                 backoff = initial_backoff;
-                shown = Some(state);
+                shown = Some((state, now));
                 break;
             }
 
@@ -312,7 +389,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use libretouch_ctrl_core::{
-        AdapterStatus, DegradedReason, PlaybackMirror, Subsystem, TrackMetadata,
+        AdapterStatus, DegradedReason, PositionAnchor, Subsystem, TrackMetadata,
     };
 
     use super::*;
@@ -380,23 +457,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_night_dims_everything_but_a_code_for_a_phone() {
+        let mut state = DeviceState::default();
+        state.night.brightness = 20;
+        assert_eq!(brightness(&state, &DisplayView::Starting), 100);
+        state.night_level = Some(100);
+        assert_eq!(brightness(&state, &DisplayView::Starting), 20);
+        let code = DisplayView::WifiSetup(WifiSetupView::Starting);
+        assert_eq!(brightness(&state, &code), 100);
+    }
+
+    #[test]
+    fn progress_goes_on_only_while_playing() {
+        let second = Duration::from_secs(1);
+        let mut playback = PlaybackMirror {
+            status: PlaybackStatus::Playing,
+            position: Some(PositionAnchor {
+                position: second * 50,
+                observed_at: second * 3,
+            }),
+            ..PlaybackMirror::default()
+        };
+        assert_eq!(Progress::from_playback(&playback), None, "a stream");
+        playback.metadata.duration = Some(second * 200);
+
+        let start = crate::batahola::epoch() + second * 3;
+        let progress = Progress::from_playback(&playback).unwrap();
+        assert_eq!(progress.step(100, start), 25);
+        assert_eq!(progress.step(100, start + second * 10), 30);
+        assert_eq!(progress.step(100, start + second * 1000), 100);
+        assert_eq!(progress.next_step(100, start + second * 1000), None);
+        let mut now = start;
+        for step in 26..=100 {
+            let next = progress.next_step(100, now).unwrap();
+            assert!(next > now);
+            assert_eq!(progress.step(100, next), step);
+            now = next;
+        }
+
+        playback.set_status(PlaybackStatus::Paused, second * 13);
+        let progress = Progress::from_playback(&playback).unwrap();
+        assert_eq!(progress.step(100, start + second * 500), 30);
+        assert_eq!(progress.next_step(100, start), None);
+    }
+
     #[derive(Clone, Debug, Default)]
     struct FakeDisplay {
         frames: Arc<Mutex<Vec<Frame>>>,
+        times: Arc<Mutex<Vec<Option<Instant>>>>,
         blanks: Arc<Mutex<usize>>,
+        brightness: Arc<Mutex<Vec<u8>>>,
         results: Arc<Mutex<VecDeque<Result<(), DisplayError>>>>,
     }
 
     #[async_trait]
     impl DisplayPort for FakeDisplay {
-        async fn show(&mut self, frame: Frame) -> Result<(), DisplayError> {
+        async fn show(&mut self, frame: Frame, at: Option<Instant>) -> Result<(), DisplayError> {
             self.frames.lock().unwrap().push(frame);
+            self.times.lock().unwrap().push(at);
             self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
         }
 
         async fn blank(&mut self) -> Result<(), DisplayError> {
             *self.blanks.lock().unwrap() += 1;
             self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+
+        async fn set_brightness(&mut self, percent: u8) {
+            self.brightness.lock().unwrap().push(percent);
         }
     }
 
@@ -571,11 +700,18 @@ mod tests {
         queue.enqueue(state);
         tokio::time::sleep(Duration::from_millis(1900)).await;
         {
+            // Now, two steps ahead of time, and again now after the failure.
+            let times = observed.times.lock().unwrap();
+            let sent = Instant::now();
+            assert_eq!(times[0], None);
+            let step = times[2].unwrap() - times[1].unwrap();
+            assert_eq!(step, Duration::from_millis(35));
+            assert_eq!(times[3], None);
+            assert_eq!(times[4], times[1]);
+            assert!(times[5..].iter().all(|at| at.unwrap() < sent + AHEAD));
             let frames = observed.frames.lock().unwrap();
-            assert!((5..=13).contains(&frames.len()), "{}", frames.len());
             assert_ne!(frames[0], frames[1]);
-            // The retry may come before the next step is due.
-            assert_ne!(frames[3], frames[frames.len() - 1]);
+            assert_eq!(frames[4], frames[1]);
         }
 
         drop(queue);

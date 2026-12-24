@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use libretouch_ctrl_core::{PersistentState, Preset};
+use libretouch_ctrl_core::{NightMode, PersistentState, Preset};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -50,6 +50,8 @@ pub struct StateDocument {
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby_after: Option<u32>,
+    #[serde(default)]
+    pub night: NightMode,
     pub api_clients: Vec<ApiClientRecord>,
 }
 
@@ -60,6 +62,7 @@ impl Default for StateDocument {
             presets: std::array::from_fn(|_| None),
             device_name: None,
             standby_after: None,
+            night: NightMode::default(),
             api_clients: Vec::new(),
         }
     }
@@ -113,6 +116,7 @@ impl PersistenceHandle {
                         candidate.presets = state.presets;
                         candidate.device_name = state.device_name;
                         candidate.standby_after = state.standby_after;
+                        candidate.night = state.night;
                         dirty = true;
                     }
                     Request::Flush(reply) => replies.push(reply),
@@ -124,6 +128,7 @@ impl PersistenceHandle {
                             candidate.presets = state.presets;
                             candidate.device_name = state.device_name;
                             candidate.standby_after = state.standby_after;
+                            candidate.night = state.night;
                             dirty = true;
                         }
                         Request::Flush(reply) => replies.push(reply),
@@ -419,6 +424,7 @@ mod tests {
                     presets: [Some(preset), None, None, None, None, None],
                     device_name: None,
                     standby_after: Some(1800),
+                    night: NightMode::default(),
                 })
                 .await
                 .unwrap();

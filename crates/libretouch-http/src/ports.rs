@@ -62,6 +62,22 @@ pub struct PowerView {
     pub standby_after_s: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NightView {
+    pub enabled: bool,
+    /// When it begins and ends, as `HH:MM` in the time zone.
+    pub start: String,
+    pub end: String,
+    /// How many minutes it takes to fade in and out.
+    pub fade_min: u16,
+    /// The display's brightness, in percent of the usual one.
+    pub brightness: u8,
+    /// What full volume stands for, in percent.
+    pub volume: u8,
+    /// The IANA name; none counts as UTC.
+    pub time_zone: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaybackStatus {
@@ -254,6 +270,8 @@ pub trait Device: Send + Sync + 'static {
     async fn power(&self) -> PortResult<PowerView>;
     async fn set_power(&self, mode: &Mode) -> PortResult<()>;
     async fn set_standby_after(&self, seconds: u32) -> PortResult<()>;
+    async fn night(&self) -> PortResult<NightView>;
+    async fn set_night(&self, night: NightView) -> PortResult<()>;
     async fn presets(&self) -> PortResult<Vec<PresetView>>;
     async fn assign_preset(
         &self,
@@ -322,6 +340,7 @@ pub mod fake {
         pub name: Mutex<String>,
         pub mode: Mutex<Mode>,
         pub standby_after: Mutex<u32>,
+        pub night: Mutex<NightView>,
         pub presets: Mutex<Vec<PresetView>>,
         pub pairing: Mutex<bool>,
         pub wifi: Mutex<WifiView>,
@@ -340,6 +359,15 @@ pub mod fake {
                 name: Mutex::new("Kitchen".into()),
                 mode: Mutex::new(Mode::Active),
                 standby_after: Mutex::new(900),
+                night: Mutex::new(NightView {
+                    enabled: false,
+                    start: "22:00".into(),
+                    end: "07:00".into(),
+                    fade_min: 5,
+                    brightness: 30,
+                    volume: 70,
+                    time_zone: None,
+                }),
                 presets: Mutex::new(
                     (1..=6)
                         .map(|slot| PresetView {
@@ -414,6 +442,17 @@ pub mod fake {
             }
             *self.standby_after.lock().unwrap() = seconds;
             let _ = self.changed.send("power");
+            Ok(())
+        }
+        async fn night(&self) -> PortResult<NightView> {
+            Ok(self.night.lock().unwrap().clone())
+        }
+        async fn set_night(&self, night: NightView) -> PortResult<()> {
+            if night.volume < 10 {
+                return Err(PortError::Invalid("too quiet".into()));
+            }
+            *self.night.lock().unwrap() = night;
+            let _ = self.changed.send("night");
             Ok(())
         }
         async fn presets(&self) -> PortResult<Vec<PresetView>> {

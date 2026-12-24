@@ -9,6 +9,7 @@
 mod drm;
 mod frame;
 mod kmsg;
+mod link;
 mod phase;
 mod service;
 mod splash;

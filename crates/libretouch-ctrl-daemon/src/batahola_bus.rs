@@ -139,6 +139,8 @@ pub trait Control {
     #[zbus(property)]
     fn set_muted(&self, muted: bool) -> zbus::Result<()>;
     #[zbus(property)]
+    fn set_max_volume(&self, max: f64) -> zbus::Result<()>;
+    #[zbus(property)]
     fn status(&self) -> zbus::Result<u8>;
     #[zbus(property)]
     fn active_source(&self) -> zbus::Result<String>;
