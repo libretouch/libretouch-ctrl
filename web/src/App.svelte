@@ -130,7 +130,9 @@
     justify-content: space-around;
     background: var(--card);
     border-top: 1px solid var(--line);
-    padding: 0.25rem 0 calc(0.25rem + env(safe-area-inset-bottom));
+    /* No safe-area-inset-bottom: without viewport-fit=cover the page ends above
+       the system's bar already, and Firefox on Android reports it anyway. */
+    padding: 0.25rem 0;
   }
 
   nav a {
