@@ -9,6 +9,7 @@ mod control_bus;
 mod coordinator;
 mod display;
 mod displayd;
+mod hostname;
 mod input;
 mod night;
 mod persistence;

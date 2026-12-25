@@ -1,0 +1,39 @@
+#!/bin/sh
+# Make the name that libretouch-ctrl left in its state directory the host name.
+# Runs as root at boot, and when the device is renamed.
+file=${1:-/var/lib/libretouch-ctrl/hostname}
+etc=${2:-/etc/hostname}
+info=${3:-/etc/machine-info}
+
+{ read -r name && IFS= read -r pretty; } < "$file" || [ -n "$name" ] || exit 0
+# Written by an unprivileged process: take nothing but a host name.
+case $name in
+    "" | -* | *- | *[!a-z0-9-]*) echo "not a host name" >&2; exit 1 ;;
+esac
+[ ${#name} -le 63 ] || { echo "host name too long" >&2; exit 1; }
+
+# The static name: without it, systemd-hostnamed would put back the one from the
+# image as soon as a DHCP server offers a name. A read-only system is fine too.
+[ "$(cat "$etc" 2>/dev/null)" = "$name" ] || echo "$name" 2>/dev/null > "$etc"
+
+# The device name as it was given, for whoever shows a name to people.
+if [ -n "$pretty" ]; then
+    pretty=$(printf %s "$pretty" | tr -d '[:cntrl:]' | sed 's/[\\"$`]/\\&/g')
+    line="PRETTY_HOSTNAME=\"$pretty\""
+    if ! grep -qxF "$line" "$info" 2>/dev/null; then
+        { grep -v '^PRETTY_HOSTNAME=' "$info" 2>/dev/null; echo "$line"; } > "$info.new" &&
+            mv "$info.new" "$info"
+    fi
+fi
+
+[ "$(cat /proc/sys/kernel/hostname)" != "$name" ] || exit 0
+hostname "$name" || exit 1
+echo "host name: $name"
+
+# systemd-resolved notices by itself. systemd-networkd asks for a lease under
+# the new name only when it sets up the link again. At boot it is not running
+# yet, and will use the new name from the start.
+systemctl is-active --quiet systemd-networkd.service || exit 0
+for link in eth0 wlan0; do
+    [ ! -e "/sys/class/net/$link" ] || networkctl reconfigure "$link"
+done

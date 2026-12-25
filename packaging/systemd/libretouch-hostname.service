@@ -1,0 +1,32 @@
+[Unit]
+Description=Apply the host name that belongs to the device name
+# Before the network, so that the first DHCP request has the name already.
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/libretouch-ctrl
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/var/lib/libretouch-ctrl/hostname
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/libretouch-ctrl/apply-hostname
+NoNewPrivileges=true
+# To change the name, and to read the file, which only libretouch-ctrl may.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+# networkctl looks links up over netlink.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

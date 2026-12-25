@@ -205,6 +205,20 @@ does not poll.
   hands the socket over (`sd_listen_fds`); the service has no capabilities.
 - Port 80 is not served.
 
+## Discovery
+
+The device announces the API with mDNS as the DNS-SD service
+`_libretouch._tcp`, port 443. systemd-resolved, which runs anyway, does it from
+`packaging/dnssd/libretouch-http.dnssd`, on the wired network and Wi-Fi but not
+on the setup network.
+
+The instance name is the host name, which follows the device name: a device
+called "Küche" is `kueche.local`, and that is what it asks a DHCP server for
+too. When several devices have the same,
+systemd-resolved renames all but one (`kueche2`), so the name says
+nothing lasting about a device: a client recognises it by the fingerprint of
+its certificate and gets its name from `GET /api/v1/device`.
+
 ## Browser app
 
 - Svelte 5 + Vite, TypeScript, in `web/`; no UI framework beyond Svelte.
@@ -255,6 +269,4 @@ root = "/usr/share/libretouch-http/web"
 
 - Which key confirms on the Rhino, if its Aux/Bluetooth key differs. The
   default above applies until checked on the device.
-- mDNS announcement (`_https._tcp`, Avahi or systemd-resolved) so the device
-  is reachable as `<name>.local`.
 - Firmware updates through the API.

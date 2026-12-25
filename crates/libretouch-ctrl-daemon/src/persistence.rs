@@ -107,6 +107,7 @@ impl PersistenceHandle {
         let (sender, mut receiver) = mpsc::channel::<Request>(16);
         tokio::spawn(async move {
             let mut document = initial;
+            leave_hostname(&data_dir, &document);
             while let Some(request) = receiver.recv().await {
                 let mut candidate = document.clone();
                 let mut replies = Vec::new();
@@ -141,6 +142,7 @@ impl PersistenceHandle {
                 };
                 if dirty && result.is_ok() {
                     document = candidate;
+                    leave_hostname(&data_dir, &document);
                 }
                 for reply in replies {
                     let _ = reply.send(result.clone());
@@ -216,6 +218,13 @@ impl PersistenceHandle {
             .await
             .map_err(|_| PersistenceError::Stopped)?
             .map_err(|error| PersistenceError::Io(io::Error::other(error)))
+    }
+}
+
+/// The device works without it, so a failure is only worth a message.
+fn leave_hostname(data_dir: &Path, document: &StateDocument) {
+    if let Err(error) = crate::hostname::leave(data_dir, document.device_name.as_deref()) {
+        tracing::warn!(%error, "cannot pass on the host name");
     }
 }
 

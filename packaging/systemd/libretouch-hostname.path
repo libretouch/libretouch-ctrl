@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for a new device name
+
+[Path]
+PathChanged=/var/lib/libretouch-ctrl/hostname
+
+[Install]
+WantedBy=multi-user.target
