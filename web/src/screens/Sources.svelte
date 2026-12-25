@@ -1,5 +1,6 @@
 <script lang="ts">
-  import Icon from '../lib/Icon.svelte';
+  import Cover from '../lib/Cover.svelte';
+  import Icon, { sourceIcon } from '../lib/Icon.svelte';
   import PresetSlots from '../lib/PresetSlots.svelte';
   import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
@@ -202,9 +203,7 @@
       <ul class="list">
         {#each items as item, index (index)}
           <li>
-            {#if item.artwork_url}
-              <img class="thumb" src={item.artwork_url} alt="" loading="lazy" referrerpolicy="no-referrer" />
-            {/if}
+            <Cover src={item.artwork_url} small />
             <button
               class="link grow"
               onclick={() => (item.container_path !== null ? descend(item) : play(item))}
@@ -282,6 +281,7 @@
     <ul class="list">
       {#each sources as source (source.id)}
         <li>
+          <Icon name={sourceIcon(source.icon)} />
           <span class="grow ellipsis">{source.name}</span>
           {#if !source.connected}
             <span class="muted">{source.active ? 'connecting…' : 'not connected'}</span>
@@ -314,13 +314,6 @@
 {/snippet}
 
 <style>
-  .thumb {
-    width: 40px;
-    height: 40px;
-    object-fit: cover;
-    border-radius: 6px;
-  }
-
   button.link {
     border: none;
     background: none;

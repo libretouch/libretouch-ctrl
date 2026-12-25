@@ -61,6 +61,7 @@ export interface Sound {
 export interface Source {
   id: string;
   name: string;
+  icon: string | null;
   active: boolean;
   browsable: boolean;
   searchable: boolean;

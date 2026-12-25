@@ -6,6 +6,7 @@
 //! (`libretouch-http.socket`); started by hand it binds `--listen`.
 
 mod api;
+mod artwork;
 mod batahola;
 mod bus;
 mod clients;

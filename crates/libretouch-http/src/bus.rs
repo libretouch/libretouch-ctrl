@@ -15,6 +15,7 @@ use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
 use zbus::{Connection, Variant};
 
+use crate::artwork;
 use crate::batahola::{self, capability};
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
@@ -552,7 +553,7 @@ fn item_view(map: &batahola::MetadataMap) -> ItemView {
             .or_else(|| item.id.clone())
             .unwrap_or_default(),
         subtitle: item.artist.or(item.comment).or(item.genre),
-        artwork_url: item.artwork_url,
+        artwork_url: item.artwork_url.as_deref().and_then(artwork::path),
         container_path: item.container_path,
         url: item.url,
         writable: item.writable,
@@ -595,7 +596,7 @@ impl Player for BataholaBus {
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
-                artwork_url: track.artwork_url.clone(),
+                artwork_url: track.artwork_url.as_deref().and_then(artwork::path),
                 duration_ms: track.duration.map(millis),
                 live: track.duration.is_none(),
             },
@@ -670,6 +671,7 @@ impl Player for BataholaBus {
                 editable: source.can(capability::EDITABLE),
                 connected: !source.can(capability::DISCONNECTED),
                 name: source.display_name,
+                icon: non_empty(source.icon_name),
                 id: source.id,
             })
             .collect())

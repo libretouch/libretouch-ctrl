@@ -95,6 +95,7 @@ pub struct TrackView {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     pub duration_ms: Option<u64>,
     pub live: bool,
@@ -130,6 +131,9 @@ pub const BASS_MAX: i32 = 0;
 pub struct SourceView {
     pub id: String,
     pub name: String,
+    /// What kind of thing it is, as a name of the freedesktop.org icon theme;
+    /// `None` if the source does not say.
+    pub icon: Option<String>,
     pub active: bool,
     /// Whether it is there now. Activating one that is not connects to it
     /// first, which takes a few seconds and can fail.
@@ -148,6 +152,7 @@ pub struct ItemView {
     pub id: Option<String>,
     pub title: String,
     pub subtitle: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     /// The `path` to browse into, for a container.
     pub container_path: Option<String>,
@@ -664,6 +669,7 @@ pub mod fake {
                 .map(|id| SourceView {
                     id: (*id).into(),
                     name: id.to_uppercase(),
+                    icon: (*id == "bluetooth").then(|| (*id).into()),
                     active: active.as_deref() == Some(*id),
                     browsable: false,
                     searchable: false,

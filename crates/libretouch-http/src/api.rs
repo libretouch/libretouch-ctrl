@@ -120,6 +120,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/night", get(get_night).patch(patch_night))
         .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/playback/{action}", post(post_playback))
+        .route("/api/v1/artwork/{id}", get(get_artwork))
         .route("/api/v1/volume", get(get_volume).patch(patch_volume))
         .route("/api/v1/sound", get(get_sound).patch(patch_sound))
         .route("/api/v1/sources", get(get_sources))
@@ -173,7 +174,8 @@ pub fn router(state: AppState) -> Router {
 async fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
@@ -332,6 +334,10 @@ async fn patch_night(
 }
 
 // --- playback, volume, sound --------------------------------------------
+
+async fn get_artwork(Path(id): Path<String>) -> Result<Response, Problem> {
+    crate::artwork::serve(&id).await
+}
 
 async fn get_playback(State(state): State<AppState>) -> Result<Response, Problem> {
     Ok(Json(state.player.playback().await?).into_response())
@@ -896,6 +902,7 @@ pub const ROUTES: &[&str] = &[
     "GET /api/v1/night",
     "PATCH /api/v1/night",
     "GET /api/v1/playback",
+    "GET /api/v1/artwork/{id}",
     "POST /api/v1/playback/{action}",
     "GET /api/v1/volume",
     "PATCH /api/v1/volume",

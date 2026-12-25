@@ -683,3 +683,21 @@ async fn every_listed_route_is_routed() {
         assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{route}");
     }
 }
+
+#[tokio::test]
+async fn a_picture_needs_a_credential_and_an_address_from_the_device() {
+    let h = Harness::new("http-artwork");
+    let path = crate::artwork::path("http://127.0.0.1:1/a.png").unwrap();
+    assert_eq!(
+        h.send(open(Method::GET, &path, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = h
+        .call(Method::GET, "/api/v1/artwork/aHR0cDovL2EvYi5wbmc", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, body) = h.send(h.request(Method::GET, &path, None)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["type"], "upstream_failed");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+}

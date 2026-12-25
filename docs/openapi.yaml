@@ -119,6 +119,25 @@ paths:
               schema: { $ref: "#/components/schemas/Playback" }
         default: { $ref: "#/components/responses/Problem" }
 
+  /artwork/{id}:
+    get:
+      summary: A cover or logo
+      description: >
+        Where `artwork_url` of a track or an item leads. The device fetches
+        the picture from wherever the source found it.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The picture
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Problem" }
+
   /playback/{action}:
     post:
       summary: Transport (play, pause, stop, next, previous) or seek
@@ -695,7 +714,7 @@ components:
         title: { type: [string, "null"] }
         artist: { type: [string, "null"] }
         album: { type: [string, "null"] }
-        artwork_url: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         duration_ms: { type: [integer, "null"] }
         live: { type: boolean }
     Playback:
@@ -723,6 +742,7 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        icon: { type: [string, "null"], description: "What kind of thing it is, as a freedesktop.org icon name: `bluetooth`, `radio`, `network-server`, `audio-input-line` or others" }
         active: { type: boolean }
         browsable: { type: boolean }
         searchable: { type: boolean }
@@ -735,7 +755,7 @@ components:
         id: { type: [string, "null"], description: "What /items/play takes; null for a container that cannot be played whole" }
         title: { type: string }
         subtitle: { type: [string, "null"] }
-        artwork_url: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         container_path: { type: [string, "null"], description: "The path to browse into, for a container" }
         url: { type: [string, "null"], description: "The media's address, for an item the user can edit" }
         writable: { type: boolean, description: "A container items can be added to, or an item that can be changed and removed" }

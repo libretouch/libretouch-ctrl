@@ -15,8 +15,17 @@
     remove: 'M6 6l12 12M18 6L6 18',
     power: 'M12 3.5v8M7.2 6.6a7.5 7.5 0 1 0 9.6 0',
   };
-  export type IconName = keyof typeof filled | keyof typeof outlined;
-  const paths: Record<string, string> = { ...filled, ...outlined };
+  const sources = {
+    bluetooth: 'M7.5 8l9 8L12 20V4l4.5 4-9 8',
+    radio: 'M4 9h16v11H4zM7 9l10-5M15.5 14.5h.01M7 13h4M7 16h4',
+    'network-server': 'M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01',
+    'audio-input-line': 'M12 3v5M9 8h6v7a3 3 0 0 1-6 0zM12 18v3',
+  };
+  /** The icon of a source, by the name that the speaker gives it. */
+  export const sourceIcon = (name: string | null): IconName =>
+    name !== null && name in sources ? (name as IconName) : 'volume';
+  export type IconName = keyof typeof filled | keyof typeof outlined | keyof typeof sources;
+  const paths: Record<string, string> = { ...filled, ...outlined, ...sources };
 </script>
 
 <script lang="ts">
@@ -41,6 +50,7 @@
 <style>
   svg {
     display: inline-block;
+    flex: none;
     vertical-align: middle;
   }
 </style>

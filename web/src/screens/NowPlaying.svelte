@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Cover from '../lib/Cover.svelte';
   import Icon from '../lib/Icon.svelte';
   import PresetSlots from '../lib/PresetSlots.svelte';
   import Progress from '../lib/Progress.svelte';
@@ -46,9 +47,7 @@
   </section>
 {:else}
   <section class="card stack">
-    {#if playback?.track.artwork_url}
-      <img class="artwork" src={playback.track.artwork_url} alt="" referrerpolicy="no-referrer" />
-    {/if}
+    <Cover src={playback?.track.artwork_url} />
     <div>
       <p class="muted ellipsis">{sourceName || 'No source'}</p>
       <h2 class="title">{playback?.track.title ?? 'Nothing playing'}</h2>
@@ -113,16 +112,6 @@
 {/if}
 
 <style>
-  .artwork {
-    width: 100%;
-    max-width: 18rem;
-    aspect-ratio: 1;
-    object-fit: cover;
-    border-radius: 10px;
-    display: block;
-    margin: 0 auto;
-  }
-
   .title {
     font-size: 1.3rem;
     margin: 0.2rem 0;
