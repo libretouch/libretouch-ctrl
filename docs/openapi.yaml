@@ -744,6 +744,7 @@ components:
         id: { type: string }
         name: { type: string }
         icon: { type: [string, "null"], description: "What kind of thing it is, as a freedesktop.org icon name: `bluetooth`, `radio`, `network-server`, `audio-input-line` or others" }
+        artwork_url: { type: [string, "null"], description: "A logo for that kind; a path on the device, `/api/v1/artwork/{id}`" }
         active: { type: boolean }
         browsable: { type: boolean }
         searchable: { type: boolean }
@@ -769,7 +770,7 @@ components:
         item_id: { type: [string, "null"] }
         title: { type: [string, "null"] }
         subtitle: { type: [string, "null"] }
-        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
+        artwork_url: { type: [string, "null"], description: "Its picture, or the logo of its source; a path on the device, `/api/v1/artwork/{id}`" }
         availability: { type: string, enum: [available, unavailable, empty] }
     Bluetooth:
       type: object

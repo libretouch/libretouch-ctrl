@@ -673,6 +673,7 @@ impl Player for BataholaBus {
                 editable: source.can(capability::EDITABLE),
                 connected: !source.can(capability::DISCONNECTED),
                 name: source.display_name,
+                artwork_url: artwork::logo_path(&source.icon_name),
                 icon: non_empty(source.icon_name),
                 id: source.id,
             })

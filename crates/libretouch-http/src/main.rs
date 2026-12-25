@@ -12,6 +12,7 @@ mod bus;
 mod clients;
 mod enroll;
 mod events;
+mod logo;
 mod ports;
 mod problem;
 mod tls;

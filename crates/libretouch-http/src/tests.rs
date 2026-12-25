@@ -317,6 +317,20 @@ async fn presets_are_assigned_activated_and_cleared() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["artwork_url"].is_null());
+    // One that has none shows what kind of source it is from.
+    let (_, body) = h
+        .call(
+            Method::PUT,
+            "/api/v1/presets/4",
+            Some(json!({"source_id": "bluetooth", "item_id": "a"})),
+        )
+        .await;
+    let (_, sources) = h.call(Method::GET, "/api/v1/sources", None).await;
+    let logo = sources[1]["artwork_url"].as_str().unwrap();
+    assert_eq!(body["artwork_url"], logo);
+    let (status, headers, _) = h.send(h.request(Method::GET, logo, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/svg+xml");
     assert_eq!(
         h.call(Method::POST, "/api/v1/presets/2/activate", None)
             .await

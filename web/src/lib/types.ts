@@ -62,6 +62,7 @@ export interface Source {
   id: string;
   name: string;
   icon: string | null;
+  artwork_url: string | null;
   active: boolean;
   browsable: boolean;
   searchable: boolean;

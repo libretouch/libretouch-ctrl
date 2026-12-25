@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::clients::{ClientKind, ClientStore};
 use crate::enroll::{EnrollError, Enrollments, Poll};
 use crate::events::Streams;
-use crate::ports::{BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, NightView, Player, Transport};
+use crate::ports::{
+    self, BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, NightView, Player, Transport,
+};
 use crate::problem::Problem;
 
 /// Name of the browser session cookie.
@@ -567,7 +569,7 @@ fn slot(value: u8) -> Result<u8, Problem> {
 }
 
 async fn get_presets(State(state): State<AppState>) -> Result<Response, Problem> {
-    Ok(Json(state.device.presets().await?).into_response())
+    Ok(Json(ports::presets(&*state.device, &*state.player).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -605,7 +607,7 @@ async fn put_preset(
             artwork.as_deref().unwrap_or_default(),
         )
         .await?;
-    let presets = state.device.presets().await?;
+    let presets = ports::presets(&*state.device, &*state.player).await?;
     let preset = presets
         .into_iter()
         .find(|preset| preset.slot == slot)

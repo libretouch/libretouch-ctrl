@@ -32,9 +32,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-use crate::problem::Problem;
+use crate::{logo, problem::Problem};
 
 const PREFIX: &str = "/api/v1/artwork/";
+/// Before the name of a [`logo`]. It is looked for first, and none is long
+/// enough to be a signed address.
+const LOGO: &str = "source-";
 const SIGNATURE: usize = 16;
 const CERTIFICATES: &str = "/etc/ssl/certs/ca-certificates.crt";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -90,6 +93,11 @@ pub fn path(url: &str) -> Option<String> {
     Some(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(signed)))
 }
 
+/// The path of the logo for a source with this icon.
+pub fn logo_path(icon: &str) -> Option<String> {
+    logo::name(icon).map(|name| format!("{PREFIX}{LOGO}{name}"))
+}
+
 /// The address that a [`path`] stands for. `None` also for one from before the
 /// last start.
 pub fn original(path: &str) -> Option<String> {
@@ -115,9 +123,12 @@ fn allowed(address: IpAddr) -> bool {
 ///
 /// # Errors
 ///
-/// Not found, unless `id` comes from [`path`]; a bad gateway if there is no
+/// Not found, unless `id` comes from [`path`] or [`logo_path`]; a bad gateway if there is no
 /// picture.
 pub async fn serve(id: &str) -> Result<Response, Problem> {
+    if let Some(logo) = id.strip_prefix(LOGO).and_then(logo::draw) {
+        return Ok(picture("image/svg+xml", Body::from(logo)));
+    }
     let url = open(id).ok_or_else(Problem::not_found)?;
     let answer = fetch(&url, allowed).await.map_err(|detail| {
         tracing::debug!(%detail, "no picture");
@@ -145,7 +156,12 @@ async fn fetch(url: &str, allowed: fn(IpAddr) -> bool) -> Result<Response, Strin
                 .find(|kind| kind.eq_ignore_ascii_case(value))
         })
         .ok_or("not a picture")?;
-    let mut response = Response::new(Body::new(Limited::new(answer.into_body(), MAX_BYTES)));
+    let body = Body::new(Limited::new(answer.into_body(), MAX_BYTES));
+    Ok(picture(kind, body))
+}
+
+fn picture(kind: &'static str, body: Body) -> Response {
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     for (name, value) in [
         (header::CONTENT_TYPE, kind),
@@ -160,7 +176,7 @@ async fn fetch(url: &str, allowed: fn(IpAddr) -> bool) -> Result<Response, Strin
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
-    Ok(response)
+    response
 }
 
 async fn follow(

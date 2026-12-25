@@ -134,6 +134,9 @@ pub struct SourceView {
     /// What kind of thing it is, as a name of the freedesktop.org icon theme;
     /// `None` if the source does not say.
     pub icon: Option<String>,
+    /// A logo for that kind; a path on the device itself, see
+    /// [`crate::artwork`].
+    pub artwork_url: Option<String>,
     pub active: bool,
     /// Whether it is there now. Activating one that is not connects to it
     /// first, which takes a few seconds and can fail.
@@ -190,6 +193,23 @@ pub struct PresetView {
     /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     pub availability: Availability,
+}
+
+/// The presets, each with a picture: its own, or the logo of its source.
+pub async fn presets(device: &dyn Device, player: &dyn Player) -> PortResult<Vec<PresetView>> {
+    let mut presets = device.presets().await?;
+    let bare = |preset: &PresetView| preset.source_id.is_some() && preset.artwork_url.is_none();
+    if presets.iter().any(bare) {
+        // Without the player there are no logos, but still presets.
+        let sources = player.sources().await.unwrap_or_default();
+        for preset in presets.iter_mut().filter(|preset| bare(preset)) {
+            preset.artwork_url = sources
+                .iter()
+                .find(|source| Some(&source.id) == preset.source_id.as_ref())
+                .and_then(|source| source.artwork_url.clone());
+        }
+    }
+    Ok(presets)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -678,6 +698,7 @@ pub mod fake {
                     id: (*id).into(),
                     name: id.to_uppercase(),
                     icon: (*id == "bluetooth").then(|| (*id).into()),
+                    artwork_url: crate::artwork::logo_path(id),
                     active: active.as_deref() == Some(*id),
                     browsable: false,
                     searchable: false,
