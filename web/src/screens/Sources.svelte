@@ -234,6 +234,7 @@
                 item={item.id}
                 title={item.title}
                 subtitle={item.subtitle}
+                artwork={item.artwork_url}
                 onsaved={() => (picked = null)}
               />
             </li>

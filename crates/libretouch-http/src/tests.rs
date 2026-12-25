@@ -293,16 +293,30 @@ async fn items_are_added_changed_and_removed() {
 #[tokio::test]
 async fn presets_are_assigned_activated_and_cleared() {
     let h = Harness::new("http-presets");
+    let picture = crate::artwork::path("http://a/b.png").unwrap();
     let (status, body) = h
         .call(
             Method::PUT,
             "/api/v1/presets/2",
-            Some(json!({"source_id": "radio", "item_id": "a", "title": "Jazz"})),
+            Some(json!({
+                "source_id": "radio", "item_id": "a", "title": "Jazz", "artwork_url": picture
+            })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["title"], "Jazz");
     assert_eq!(body["availability"], "available");
+    assert_eq!(body["artwork_url"], picture);
+    // A picture that did not come from the device is left out.
+    let (status, body) = h
+        .call(
+            Method::PUT,
+            "/api/v1/presets/3",
+            Some(json!({"source_id": "radio", "item_id": "a", "artwork_url": "http://a/b.png"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["artwork_url"].is_null());
     assert_eq!(
         h.call(Method::POST, "/api/v1/presets/2/activate", None)
             .await

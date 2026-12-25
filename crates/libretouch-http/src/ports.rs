@@ -187,6 +187,8 @@ pub struct PresetView {
     pub item_id: Option<String>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
+    pub artwork_url: Option<String>,
     pub availability: Availability,
 }
 
@@ -278,6 +280,7 @@ pub trait Device: Send + Sync + 'static {
     async fn night(&self) -> PortResult<NightView>;
     async fn set_night(&self, night: NightView) -> PortResult<()>;
     async fn presets(&self) -> PortResult<Vec<PresetView>>;
+    /// `artwork` is the original address of the picture, or empty.
     async fn assign_preset(
         &self,
         slot: u8,
@@ -285,6 +288,7 @@ pub trait Device: Send + Sync + 'static {
         item_id: &str,
         title: &str,
         subtitle: &str,
+        artwork: &str,
     ) -> PortResult<()>;
     async fn clear_preset(&self, slot: u8) -> PortResult<()>;
     async fn activate_preset(&self, slot: u8) -> PortResult<()>;
@@ -381,6 +385,7 @@ pub mod fake {
                             item_id: None,
                             title: None,
                             subtitle: None,
+                            artwork_url: None,
                             availability: Availability::Empty,
                         })
                         .collect(),
@@ -470,6 +475,7 @@ pub mod fake {
             item_id: &str,
             title: &str,
             subtitle: &str,
+            artwork: &str,
         ) -> PortResult<()> {
             let mut presets = self.presets.lock().unwrap();
             let preset = presets
@@ -482,6 +488,7 @@ pub mod fake {
                 item_id: Some(item_id.into()),
                 title: non_empty(title),
                 subtitle: non_empty(subtitle),
+                artwork_url: crate::artwork::path(artwork),
                 availability: Availability::Available,
             };
             let _ = self.changed.send("presets");
@@ -498,6 +505,7 @@ pub mod fake {
                 item_id: None,
                 title: None,
                 subtitle: None,
+                artwork_url: None,
                 availability: Availability::Empty,
             };
             Ok(())

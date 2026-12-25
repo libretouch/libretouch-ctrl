@@ -427,6 +427,7 @@ mod tests {
                 item_id: "item".into(),
                 title: Some(title.into()),
                 subtitle: None,
+                artwork: None,
             };
             handle
                 .replace_presets(PersistentState {
@@ -484,6 +485,7 @@ mod tests {
                             item_id: "item".into(),
                             title: Some(title.into()),
                             subtitle: None,
+                            artwork: None,
                         },
                     },
                     CommandOrigin::Api {

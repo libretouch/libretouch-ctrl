@@ -100,6 +100,8 @@ pub struct PresetEntry {
     pub item_id: String,
     pub title: String,
     pub subtitle: String,
+    /// The address of a cover or logo, or empty.
+    pub artwork: String,
     /// `"available"`, `"unavailable"` (its source is not registered) or
     /// `"empty"`.
     pub availability: String,
@@ -159,6 +161,7 @@ pub trait Control {
         item_id: &str,
         title: &str,
         subtitle: &str,
+        artwork: &str,
     ) -> zbus::Result<()>;
     fn clear_preset(&self, slot: u8) -> zbus::Result<()>;
     fn activate_preset(&self, slot: u8) -> zbus::Result<()>;

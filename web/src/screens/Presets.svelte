@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Cover from '../lib/Cover.svelte';
   import Icon from '../lib/Icon.svelte';
   import { api } from '../lib/api';
   import { live } from '../lib/live.svelte';
@@ -16,6 +17,7 @@
         {#if preset.availability === 'empty'}
           <span class="grow muted">Empty</span>
         {:else}
+          <Cover src={preset.artwork_url} small />
           <div class="grow">
             <div class="ellipsis">{preset.title ?? preset.item_id}</div>
             <div class="muted ellipsis">

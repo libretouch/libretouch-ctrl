@@ -218,6 +218,7 @@ fn preset_view(entry: PresetEntry) -> PresetView {
         item_id: non_empty(entry.item_id),
         title: non_empty(entry.title),
         subtitle: non_empty(entry.subtitle),
+        artwork_url: artwork::path(&entry.artwork),
         availability,
     }
 }
@@ -314,9 +315,10 @@ impl Device for CtrlBus {
         item_id: &str,
         title: &str,
         subtitle: &str,
+        artwork: &str,
     ) -> PortResult<()> {
         self.proxy
-            .assign_preset(slot, source_id, item_id, title, subtitle)
+            .assign_preset(slot, source_id, item_id, title, subtitle, artwork)
             .await
             .map_err(port_error)
     }

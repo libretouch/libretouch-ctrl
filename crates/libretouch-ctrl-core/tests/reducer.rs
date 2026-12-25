@@ -990,6 +990,7 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
         item_id: "opaque-item".into(),
         title: Some("Station".into()),
         subtitle: None,
+        artwork: None,
     };
     let slot = PresetSlot::new(1).unwrap();
     let assigned = command(
@@ -1023,6 +1024,54 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
                 item_id: preset.item_id,
             }))
     );
+}
+
+#[test]
+fn a_preset_gets_the_picture_of_what_it_plays() {
+    let mut state = active(PlaybackStatus::Playing);
+    let preset = |item: &str| Preset {
+        source_id: "radio".into(),
+        item_id: item.into(),
+        title: None,
+        subtitle: None,
+        artwork: None,
+    };
+    state.presets[0] = Some(preset("a"));
+    state.presets[1] = Some(preset("b"));
+    let mut playback = state.playback.clone();
+    playback.active_source = Some("radio".into());
+    playback.metadata.track_id = Some("a".into());
+    playback.metadata.art_url = Some("http://a/logo.png".into());
+    let persists = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Persist(_)))
+            .count()
+    };
+
+    let learned = reduce(state, Event::PlaybackObserved(playback.clone()), policy());
+    let artwork = |slot: usize| {
+        learned.state.presets[slot]
+            .as_ref()
+            .unwrap()
+            .artwork
+            .clone()
+    };
+    assert_eq!(artwork(0).as_deref(), Some("http://a/logo.png"));
+    assert_eq!(artwork(1), None);
+    assert_eq!(persists(&learned.effects), 1);
+
+    // Once is enough, and a moment without a picture does not lose it.
+    let again = reduce(
+        learned.state.clone(),
+        Event::PlaybackObserved(playback.clone()),
+        policy(),
+    );
+    assert_eq!(persists(&again.effects), 0);
+    playback.metadata.art_url = None;
+    let without = reduce(again.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(without.state.presets, learned.state.presets);
+    assert_eq!(persists(&without.effects), 0);
 }
 
 fn amplifier_standby_requested(result: &libretouch_ctrl_core::Reduction) -> bool {

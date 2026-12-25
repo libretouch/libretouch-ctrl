@@ -346,6 +346,7 @@ mod tests {
                         item_id: "station".into(),
                         title: None,
                         subtitle: None,
+                        artwork: None,
                     },
                 },
                 CommandOrigin::Api {

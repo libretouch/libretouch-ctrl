@@ -132,6 +132,7 @@ fn presets_of(state: &DeviceState) -> Vec<PresetEntry> {
                 item_id: String::new(),
                 title: String::new(),
                 subtitle: String::new(),
+                artwork: String::new(),
                 availability: "empty".into(),
             },
             Some(preset) => PresetEntry {
@@ -140,6 +141,7 @@ fn presets_of(state: &DeviceState) -> Vec<PresetEntry> {
                 item_id: preset.item_id.clone(),
                 title: preset.title.clone().unwrap_or_default(),
                 subtitle: preset.subtitle.clone().unwrap_or_default(),
+                artwork: preset.artwork.clone().unwrap_or_default(),
                 availability: if state
                     .playback
                     .available_sources
@@ -296,6 +298,7 @@ impl ControlService {
         item_id: String,
         title: String,
         subtitle: String,
+        artwork: String,
     ) -> fdo::Result<()> {
         let slot = self::slot(slot)?;
         let non_empty = |value: String| (!value.trim().is_empty()).then_some(value);
@@ -304,6 +307,7 @@ impl ControlService {
             item_id,
             title: non_empty(title),
             subtitle: non_empty(subtitle),
+            artwork: non_empty(artwork),
         };
         if !preset.is_valid() {
             return Err(fdo::Error::InvalidArgs("invalid preset".into()));
@@ -552,12 +556,14 @@ mod tests {
             item_id: "a".into(),
             title: Some("A".into()),
             subtitle: None,
+            artwork: None,
         });
         state.presets[1] = Some(Preset {
             source_id: "gone".into(),
             item_id: "b".into(),
             title: None,
             subtitle: None,
+            artwork: None,
         });
         state
             .playback

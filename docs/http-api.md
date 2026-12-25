@@ -52,8 +52,8 @@ system bus. Properties emit `PropertiesChanged`.
 | `DeviceName` | property `s`, read/write | user-visible name, 1–64 bytes UTF-8; also the Bluetooth alias |
 | `Product`, `Variant`, `Version` | properties `s`, read | e.g. `"SoundTouch 20"`, `"spotty"`, firmware version |
 | `HasDisplay` | property `b`, read | whether the device can show codes |
-| `Presets` | property `a(ysssss)`, read | slot, source id, item id, title, subtitle, availability (`"available"`, `"unavailable"`, `"empty"`) |
-| `AssignPreset(y slot, s source, s item, s title, s subtitle)` | method | |
+| `Presets` | property `a(yssssss)`, read | slot, source id, item id, title, subtitle, address of a picture, availability (`"available"`, `"unavailable"`, `"empty"`) |
+| `AssignPreset(y slot, s source, s item, s title, s subtitle, s artwork)` | method | without a picture, it is learned when the preset plays |
 | `ClearPreset(y slot)` | method | |
 | `ActivatePreset(y slot)` | method | |
 | `BluetoothPairing` | property `b`, read | whether the pairing window is open |
@@ -126,8 +126,8 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `POST /api/v1/sources/{id}/items` | `{ path, item_id }` or `{ path, title, url }`: add to a `writable` list |
 | `PATCH`, `DELETE /api/v1/sources/{id}/items/{item}?path=` | `{ title?, url? }`: change or remove a `writable` item |
 | `POST /api/v1/sources/{id}/items/play` | `{ item_id }` |
-| `GET /api/v1/presets` | `[ { slot: 1..6, source_id, item_id, title, subtitle, availability } ]` |
-| `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle? }` |
+| `GET /api/v1/presets` | `[ { slot: 1..6, source_id, item_id, title, subtitle, artwork_url, availability } ]` |
+| `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle?, artwork_url? }`; `artwork_url` as in the item or track. Without it, the device adds the picture when the preset plays |
 | `DELETE /api/v1/presets/{slot}` | 204 |
 | `POST /api/v1/presets/{slot}/activate` | 204 |
 | `GET /api/v1/bluetooth` | `{ pairing: bool }` |

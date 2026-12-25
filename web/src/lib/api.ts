@@ -123,6 +123,7 @@ export class Api {
       item_id: preset.item_id,
       title: preset.title ?? undefined,
       subtitle: preset.subtitle ?? undefined,
+      artwork_url: preset.artwork_url ?? undefined,
     });
   clearPreset = (slot: number) => this.request<void>('DELETE', `/presets/${slot}`);
   activatePreset = (slot: number) =>

@@ -80,6 +80,7 @@
           {item}
           title={playback?.track.title ?? null}
           subtitle={playback?.track.artist ?? null}
+          artwork={playback?.track.artwork_url ?? null}
           onsaved={() => (choosing = false)}
         />
       {/if}

@@ -90,6 +90,12 @@ pub fn path(url: &str) -> Option<String> {
     Some(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(signed)))
 }
 
+/// The address that a [`path`] stands for. `None` also for one from before the
+/// last start.
+pub fn original(path: &str) -> Option<String> {
+    open(path.strip_prefix(PREFIX)?)
+}
+
 /// The address inside the last segment of a [`path`].
 fn open(id: &str) -> Option<String> {
     let signed = URL_SAFE_NO_PAD.decode(id).ok()?;
@@ -316,6 +322,8 @@ mod tests {
     fn only_addresses_we_signed_are_opened() {
         let url = "http://10.0.1.2:8200/AlbumArt/79-2731.jpg?a=b c";
         assert_eq!(open(&id(url)).as_deref(), Some(url));
+        assert_eq!(original(&path(url).unwrap()).as_deref(), Some(url));
+        assert_eq!(original(url), None);
         assert_eq!(path(url), path(url));
         assert_ne!(path(url), path("http://10.0.1.2:8200/"));
         assert_eq!(path("data:image/png;base64,AA"), None);

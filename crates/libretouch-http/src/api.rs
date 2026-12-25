@@ -579,6 +579,8 @@ struct PresetRequest {
     title: Option<String>,
     #[serde(default)]
     subtitle: Option<String>,
+    #[serde(default)]
+    artwork_url: Option<String>,
 }
 
 async fn put_preset(
@@ -587,6 +589,11 @@ async fn put_preset(
     Body(request): Body<PresetRequest>,
 ) -> Result<Response, Problem> {
     let slot = slot(value)?;
+    // A preset without its picture is better than none.
+    let artwork = request
+        .artwork_url
+        .as_deref()
+        .and_then(crate::artwork::original);
     state
         .device
         .assign_preset(
@@ -595,6 +602,7 @@ async fn put_preset(
             &request.item_id,
             request.title.as_deref().unwrap_or_default(),
             request.subtitle.as_deref().unwrap_or_default(),
+            artwork.as_deref().unwrap_or_default(),
         )
         .await?;
     let presets = state.device.presets().await?;

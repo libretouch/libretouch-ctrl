@@ -366,6 +366,7 @@ paths:
                 item_id: { type: string }
                 title: { type: string, maxLength: 128 }
                 subtitle: { type: string, maxLength: 128 }
+                artwork_url: { type: string, description: "The `artwork_url` of the item or track; ignored if the device did not make it" }
       responses:
         "200":
           description: The preset
@@ -768,6 +769,7 @@ components:
         item_id: { type: [string, "null"] }
         title: { type: [string, "null"] }
         subtitle: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         availability: { type: string, enum: [available, unavailable, empty] }
     Bluetooth:
       type: object

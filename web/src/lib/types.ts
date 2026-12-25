@@ -87,6 +87,7 @@ export interface Preset {
   item_id: string | null;
   title: string | null;
   subtitle: string | null;
+  artwork_url: string | null;
   availability: Availability;
 }
 
