@@ -164,6 +164,8 @@ pub trait Control {
         artwork: &str,
     ) -> zbus::Result<()>;
     fn clear_preset(&self, slot: u8) -> zbus::Result<()>;
+    /// Exchange what two slots have; either may be empty.
+    fn swap_presets(&self, slot: u8, other: u8) -> zbus::Result<()>;
     fn activate_preset(&self, slot: u8) -> zbus::Result<()>;
 
     /// Whether the Bluetooth pairing window is open.

@@ -311,6 +311,7 @@ pub trait Device: Send + Sync + 'static {
         artwork: &str,
     ) -> PortResult<()>;
     async fn clear_preset(&self, slot: u8) -> PortResult<()>;
+    async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()>;
     async fn activate_preset(&self, slot: u8) -> PortResult<()>;
     async fn bluetooth(&self) -> PortResult<BluetoothView>;
     async fn open_bluetooth_pairing(&self) -> PortResult<()>;
@@ -528,6 +529,14 @@ pub mod fake {
                 artwork_url: None,
                 availability: Availability::Empty,
             };
+            Ok(())
+        }
+        async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()> {
+            let mut presets = self.presets.lock().unwrap();
+            presets.swap(usize::from(slot) - 1, usize::from(other) - 1);
+            for (slot, preset) in (1..).zip(presets.iter_mut()) {
+                preset.slot = slot;
+            }
             Ok(())
         }
         async fn activate_preset(&self, slot: u8) -> PortResult<()> {

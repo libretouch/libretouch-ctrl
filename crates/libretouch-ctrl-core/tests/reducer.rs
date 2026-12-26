@@ -1027,6 +1027,55 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
 }
 
 #[test]
+fn presets_are_swapped_also_with_an_empty_slot() {
+    let mut state = active(PlaybackStatus::Stopped);
+    let preset = |item: &str| Preset {
+        source_id: "radio".into(),
+        item_id: item.into(),
+        title: None,
+        subtitle: None,
+        artwork: None,
+    };
+    state.presets[0] = Some(preset("a"));
+    state.presets[1] = Some(preset("b"));
+    let swap = |state, one, other| {
+        command(
+            state,
+            Command::SwapPresets(
+                PresetSlot::new(one).unwrap(),
+                PresetSlot::new(other).unwrap(),
+            ),
+            CommandOrigin::Api {
+                client_id: "owner".into(),
+            },
+        )
+    };
+    let items = |state: &DeviceState| {
+        state
+            .presets
+            .iter()
+            .map(|preset| {
+                preset
+                    .as_ref()
+                    .map_or("-", |preset| &preset.item_id)
+                    .to_owned()
+            })
+            .collect::<String>()
+    };
+    let persists = |effects: &[Effect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(_)))
+    };
+    let swapped = swap(state, 1, 2);
+    assert_eq!(items(&swapped.state), "ba----");
+    assert!(persists(&swapped.effects));
+    let moved = swap(swapped.state, 6, 1);
+    assert_eq!(items(&moved.state), "-a---b");
+    assert!(!persists(&swap(moved.state, 2, 2).effects));
+}
+
+#[test]
 fn a_preset_gets_the_picture_of_what_it_plays() {
     let mut state = active(PlaybackStatus::Playing);
     let preset = |item: &str| Preset {

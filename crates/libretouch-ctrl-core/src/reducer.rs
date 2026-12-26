@@ -419,6 +419,14 @@ fn handle_command(
             state.presets[usize::from(slot.get() - 1)] = None;
             effects.push(persist(state));
         }
+        Command::SwapPresets(one, other) => {
+            if one != other {
+                state
+                    .presets
+                    .swap(usize::from(one.get() - 1), usize::from(other.get() - 1));
+                effects.push(persist(state));
+            }
+        }
         Command::BeginBluetoothPairing => {
             begin_bluetooth_pairing(state, origin, policy, effects);
         }

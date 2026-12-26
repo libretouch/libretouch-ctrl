@@ -354,6 +354,29 @@ async fn presets_are_assigned_activated_and_cleared() {
 }
 
 #[tokio::test]
+async fn presets_change_places() {
+    let h = Harness::new("http-preset-swap");
+    let preset = json!({"source_id": "radio", "item_id": "a"});
+    h.call(Method::PUT, "/api/v1/presets/2", Some(preset)).await;
+    let swap = async |path: &str, with: u8| {
+        h.call(Method::POST, path, Some(json!({ "with": with })))
+            .await
+            .0
+    };
+    assert_eq!(
+        swap("/api/v1/presets/2/swap", 5).await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, presets) = h.call(Method::GET, "/api/v1/presets", None).await;
+    assert_eq!(presets[1]["availability"], "empty");
+    assert_eq!(presets[4]["item_id"], "a");
+    assert_eq!(presets[4]["slot"], 5);
+    for (path, with) in [("/api/v1/presets/2/swap", 7), ("/api/v1/presets/0/swap", 1)] {
+        assert_eq!(swap(path, with).await, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn what_is_playing_names_the_item_a_preset_takes() {
     let h = Harness::new("http-playing-item");
     let (status, body) = h.call(Method::GET, "/api/v1/playback", None).await;

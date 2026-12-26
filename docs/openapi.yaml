@@ -389,6 +389,25 @@ paths:
         "204": { description: Done }
         default: { $ref: "#/components/responses/Problem" }
 
+  /presets/{slot}/swap:
+    post:
+      summary: Exchange what two slots have
+      description: Either may be empty, which moves the preset.
+      parameters: [{ $ref: "#/components/parameters/Slot" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [with]
+              properties:
+                with: { type: integer, minimum: 1, maximum: 6 }
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
   /bluetooth:
     get:
       summary: Bluetooth state

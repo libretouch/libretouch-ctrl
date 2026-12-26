@@ -319,6 +319,11 @@ impl ControlService {
         self.command(Command::ClearPreset(self::slot(slot)?)).await
     }
 
+    async fn swap_presets(&self, slot: u8, other: u8) -> fdo::Result<()> {
+        let swap = Command::SwapPresets(self::slot(slot)?, self::slot(other)?);
+        self.command(swap).await
+    }
+
     async fn activate_preset(&self, slot: u8) -> fdo::Result<()> {
         let slot = self::slot(slot)?;
         if self.state().presets[usize::from(slot.get() - 1)].is_none() {

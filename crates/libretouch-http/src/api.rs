@@ -140,6 +140,7 @@ pub fn router(state: AppState) -> Router {
             put(put_preset).delete(delete_preset),
         )
         .route("/api/v1/presets/{slot}/activate", post(activate_preset))
+        .route("/api/v1/presets/{slot}/swap", post(swap_presets))
         .route("/api/v1/bluetooth", get(get_bluetooth))
         .route("/api/v1/bluetooth/pairing", post(open_pairing))
         .route("/api/v1/wifi", get(get_wifi).patch(patch_wifi))
@@ -631,6 +632,22 @@ async fn activate_preset(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwapRequest {
+    with: u8,
+}
+
+async fn swap_presets(
+    State(state): State<AppState>,
+    Path(value): Path<u8>,
+    Body(request): Body<SwapRequest>,
+) -> Result<StatusCode, Problem> {
+    let (one, other) = (slot(value)?, slot(request.with)?);
+    state.device.swap_presets(one, other).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- bluetooth ----------------------------------------------------------
 
 async fn get_bluetooth(State(state): State<AppState>) -> Result<Response, Problem> {
@@ -930,6 +947,7 @@ pub const ROUTES: &[&str] = &[
     "PUT /api/v1/presets/{slot}",
     "DELETE /api/v1/presets/{slot}",
     "POST /api/v1/presets/{slot}/activate",
+    "POST /api/v1/presets/{slot}/swap",
     "GET /api/v1/bluetooth",
     "POST /api/v1/bluetooth/pairing",
     "GET /api/v1/wifi",

@@ -55,6 +55,7 @@ system bus. Properties emit `PropertiesChanged`.
 | `Presets` | property `a(yssssss)`, read | slot, source id, item id, title, subtitle, address of a picture, availability (`"available"`, `"unavailable"`, `"empty"`) |
 | `AssignPreset(y slot, s source, s item, s title, s subtitle, s artwork)` | method | without a picture, it is learned when the preset plays |
 | `ClearPreset(y slot)` | method | |
+| `SwapPresets(y slot, y other)` | method | either may be empty |
 | `ActivatePreset(y slot)` | method | |
 | `BluetoothPairing` | property `b`, read | whether the pairing window is open |
 | `OpenBluetoothPairing()` | method | opens the 60 s window, as the long press does |
@@ -130,6 +131,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle?, artwork_url? }`; `artwork_url` as in the item or track. Without it, the device adds the picture when the preset plays |
 | `DELETE /api/v1/presets/{slot}` | 204 |
 | `POST /api/v1/presets/{slot}/activate` | 204 |
+| `POST /api/v1/presets/{slot}/swap` | `{ with: 1..6 }`; exchanges what the two slots have, either may be empty |
 | `GET /api/v1/bluetooth` | `{ pairing: bool }` |
 | `POST /api/v1/bluetooth/pairing` | 202; opens the pairing window |
 | `GET`, `PATCH /api/v1/wifi` | `{ state, ssid, address, country }`; only `country` can be set |

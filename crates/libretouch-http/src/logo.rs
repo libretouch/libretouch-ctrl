@@ -57,6 +57,6 @@ pub fn name(icon: &str) -> Option<&'static str> {
 pub fn draw(icon: &str) -> Option<String> {
     let (_, colour, outline) = LOGOS.iter().find(|(name, ..)| *name == icon)?;
     Some(format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="256" height="256"><rect width="48" height="48" rx="6" fill="{colour}"/><path transform="translate(9.6 9.6) scale(1.2)" fill="#fff" d="{outline}"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="256" height="256"><rect width="48" height="48" fill="{colour}"/><path transform="translate(9.6 9.6) scale(1.2)" fill="#fff" d="{outline}"/></svg>"##
     ))
 }

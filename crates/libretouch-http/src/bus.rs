@@ -327,6 +327,13 @@ impl Device for CtrlBus {
         self.proxy.clear_preset(slot).await.map_err(port_error)
     }
 
+    async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()> {
+        self.proxy
+            .swap_presets(slot, other)
+            .await
+            .map_err(port_error)
+    }
+
     async fn activate_preset(&self, slot: u8) -> PortResult<()> {
         self.proxy.activate_preset(slot).await.map_err(port_error)
     }
