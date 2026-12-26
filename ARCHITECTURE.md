@@ -295,6 +295,13 @@ Every setting is kept by the process that applies it:
 | `/var/lib/libretouch-wifi/` | Saved networks |
 | Batahola's state directory | Volume, bass, radio stations |
 
+The host name follows the device name. libretouch-ctrl has no right to change
+it: it leaves the name in its state directory, and
+`libretouch-hostname.service`, which runs as root for a moment at boot and
+after every change, applies it and has the network asked for a lease again. The
+device name as it was given goes to `/etc/machine-info`, where other programs,
+such as Batahola's DLNA renderer, find it.
+
 libretouch-ctrl's state document is versioned and written with a temporary
 file, `fsync`, atomic rename and directory `fsync`. Operating mode, playback
 state and timers are never persisted.

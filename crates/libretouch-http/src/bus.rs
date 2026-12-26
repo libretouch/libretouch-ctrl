@@ -15,6 +15,7 @@ use zbus::fdo::{self, PropertiesProxy};
 use zbus::names::InterfaceName;
 use zbus::{Connection, Variant};
 
+use crate::artwork;
 use crate::batahola::{self, capability};
 use crate::ports::{
     API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
@@ -217,6 +218,7 @@ fn preset_view(entry: PresetEntry) -> PresetView {
         item_id: non_empty(entry.item_id),
         title: non_empty(entry.title),
         subtitle: non_empty(entry.subtitle),
+        artwork_url: artwork::path(&entry.artwork),
         availability,
     }
 }
@@ -313,15 +315,23 @@ impl Device for CtrlBus {
         item_id: &str,
         title: &str,
         subtitle: &str,
+        artwork: &str,
     ) -> PortResult<()> {
         self.proxy
-            .assign_preset(slot, source_id, item_id, title, subtitle)
+            .assign_preset(slot, source_id, item_id, title, subtitle, artwork)
             .await
             .map_err(port_error)
     }
 
     async fn clear_preset(&self, slot: u8) -> PortResult<()> {
         self.proxy.clear_preset(slot).await.map_err(port_error)
+    }
+
+    async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()> {
+        self.proxy
+            .swap_presets(slot, other)
+            .await
+            .map_err(port_error)
     }
 
     async fn activate_preset(&self, slot: u8) -> PortResult<()> {
@@ -552,7 +562,7 @@ fn item_view(map: &batahola::MetadataMap) -> ItemView {
             .or_else(|| item.id.clone())
             .unwrap_or_default(),
         subtitle: item.artist.or(item.comment).or(item.genre),
-        artwork_url: item.artwork_url,
+        artwork_url: item.artwork_url.as_deref().and_then(artwork::path),
         container_path: item.container_path,
         url: item.url,
         writable: item.writable,
@@ -595,7 +605,8 @@ impl Player for BataholaBus {
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
-                artwork_url: track.artwork_url.clone(),
+                station: track.station.clone(),
+                artwork_url: track.artwork_url.as_deref().and_then(artwork::path),
                 duration_ms: track.duration.map(millis),
                 live: track.duration.is_none(),
             },
@@ -668,8 +679,13 @@ impl Player for BataholaBus {
                 browsable: source.can(capability::BROWSE),
                 searchable: source.can(capability::SEARCH),
                 editable: source.can(capability::EDITABLE),
+                can_next: source.can(capability::NEXT),
+                can_previous: source.can(capability::PREVIOUS),
+                can_seek: source.can(capability::SEEK),
                 connected: !source.can(capability::DISCONNECTED),
                 name: source.display_name,
+                artwork_url: artwork::logo_path(&source.icon_name),
+                icon: non_empty(source.icon_name),
                 id: source.id,
             })
             .collect())

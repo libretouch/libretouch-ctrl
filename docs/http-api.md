@@ -52,9 +52,10 @@ system bus. Properties emit `PropertiesChanged`.
 | `DeviceName` | property `s`, read/write | user-visible name, 1–64 bytes UTF-8; also the Bluetooth alias |
 | `Product`, `Variant`, `Version` | properties `s`, read | e.g. `"SoundTouch 20"`, `"spotty"`, firmware version |
 | `HasDisplay` | property `b`, read | whether the device can show codes |
-| `Presets` | property `a(ysssss)`, read | slot, source id, item id, title, subtitle, availability (`"available"`, `"unavailable"`, `"empty"`) |
-| `AssignPreset(y slot, s source, s item, s title, s subtitle)` | method | |
+| `Presets` | property `a(yssssss)`, read | slot, source id, item id, title, subtitle, address of a picture, availability (`"available"`, `"unavailable"`, `"empty"`) |
+| `AssignPreset(y slot, s source, s item, s title, s subtitle, s artwork)` | method | without a picture, it is learned when the preset plays |
 | `ClearPreset(y slot)` | method | |
+| `SwapPresets(y slot, y other)` | method | either may be empty |
 | `ActivatePreset(y slot)` | method | |
 | `BluetoothPairing` | property `b`, read | whether the pairing window is open |
 | `OpenBluetoothPairing()` | method | opens the 60 s window, as the long press does |
@@ -111,24 +112,26 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PATCH /api/v1/power` | `{ standby_after_s }`: seconds without playback, 0 for never |
 | `GET /api/v1/night` | `{ enabled, start: "HH:MM", end: "HH:MM", fade_min: 1..60, brightness: 1..100, volume: 10..100, time_zone }`; `volume` is what full volume stands for at night, so `level` in `/volume` keeps its number |
 | `PATCH /api/v1/night` | any of these. The speaker does not know its time zone, so send it along with the times |
-| `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, artwork_url, duration_ms, live }, position_ms }`; `position_ms` is where playback was at the time of the answer. While playing it goes on by itself, and `events` reports only jumps |
+| `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, station, artwork_url, duration_ms, live }, position_ms }`; `position_ms` is where playback was at the time of the answer. While playing it goes on by itself, and `events` reports only jumps. `station` is the radio station if it says what it plays; if not, `title` is the station |
+| `GET /api/v1/artwork/{id}` | A cover or logo. `artwork_url` in a track, item, preset or source is such a path on the device; it needs the credential like everything else, and is valid until the service restarts, after which the resources carry new ones; one that comes from a phone, only while its track is on. 404 for a path the device did not make, 502 if there is no picture |
 | `POST /api/v1/playback/{play,pause,stop,next,previous}` | 204 |
 | `POST /api/v1/playback/seek` | `{ position_ms }` |
 | `GET /api/v1/volume` | `{ level: 0..100, muted }` |
 | `PATCH /api/v1/volume` | `{ level?, muted? }` |
 | `GET /api/v1/sound` | `{ bass: -9..0 }` |
 | `PATCH /api/v1/sound` | `{ bass }` |
-| `GET /api/v1/sources` | `[ { id, name, active, connected, browsable, searchable, editable } ]` |
+| `GET /api/v1/sources` | `[ { id, name, icon, artwork_url, active, connected, browsable, searchable, editable, can_next, can_previous, can_seek } ]`; the last three tell whether `next`, `previous` and `seek` do anything, and can change while it plays |
 | `POST /api/v1/sources/{id}/activate` | 204 |
 | `GET /api/v1/sources/{id}/items?path=` | `[ item ]` |
 | `GET /api/v1/sources/{id}/search?q=&limit=` | `[ item ]` |
 | `POST /api/v1/sources/{id}/items` | `{ path, item_id }` or `{ path, title, url }`: add to a `writable` list |
 | `PATCH`, `DELETE /api/v1/sources/{id}/items/{item}?path=` | `{ title?, url? }`: change or remove a `writable` item |
 | `POST /api/v1/sources/{id}/items/play` | `{ item_id }` |
-| `GET /api/v1/presets` | `[ { slot: 1..6, source_id, item_id, title, subtitle, availability } ]` |
-| `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle? }` |
+| `GET /api/v1/presets` | `[ { slot: 1..6, source_id, item_id, title, subtitle, artwork_url, availability } ]`; a preset without a picture of its own has the logo of its source |
+| `PUT /api/v1/presets/{slot}` | `{ source_id, item_id, title?, subtitle?, artwork_url? }`; `artwork_url` as in the item or track. Without it, the device adds the picture when the preset plays |
 | `DELETE /api/v1/presets/{slot}` | 204 |
 | `POST /api/v1/presets/{slot}/activate` | 204 |
+| `POST /api/v1/presets/{slot}/swap` | `{ with: 1..6 }`; exchanges what the two slots have, either may be empty |
 | `GET /api/v1/bluetooth` | `{ pairing: bool }` |
 | `POST /api/v1/bluetooth/pairing` | 202; opens the pairing window |
 | `GET`, `PATCH /api/v1/wifi` | `{ state, ssid, address, country }`; only `country` can be set |
@@ -205,6 +208,20 @@ does not poll.
   hands the socket over (`sd_listen_fds`); the service has no capabilities.
 - Port 80 is not served.
 
+## Discovery
+
+The device announces the API with mDNS as the DNS-SD service
+`_libretouch._tcp`, port 443. systemd-resolved, which runs anyway, does it from
+`packaging/dnssd/libretouch-http.dnssd`, on the wired network and Wi-Fi but not
+on the setup network.
+
+The instance name is the host name, which follows the device name: a device
+called "Küche" is `kueche.local`, and that is what it asks a DHCP server for
+too. When several devices have the same,
+systemd-resolved renames all but one (`kueche2`), so the name says
+nothing lasting about a device: a client recognises it by the fingerprint of
+its certificate and gets its name from `GET /api/v1/device`.
+
 ## Browser app
 
 - Svelte 5 + Vite, TypeScript, in `web/`; no UI framework beyond Svelte.
@@ -255,6 +272,4 @@ root = "/usr/share/libretouch-http/web"
 
 - Which key confirms on the Rhino, if its Aux/Bluetooth key differs. The
   default above applies until checked on the device.
-- mDNS announcement (`_https._tcp`, Avahi or systemd-resolved) so the device
-  is reachable as `<name>.local`.
 - Firmware updates through the API.

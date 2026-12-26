@@ -26,7 +26,7 @@ libretouch-ctrl-core = { path = "crates/libretouch-ctrl-core" }
 libretouch-control-ipc = { path = "crates/libretouch-control-ipc" }
 http-body-util = "0.1.4"
 listenfd = "1.0"
-hyper = { version = "1.11.0", features = ["http1", "server"] }
+hyper = { version = "1.11.0", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["service", "tokio"] }
 qrcodegen = "1.8"
 rand = "0.10.2"

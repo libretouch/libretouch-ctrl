@@ -13,6 +13,7 @@ axum.workspace = true
 base64.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 libretouch-control-ipc.workspace = true
@@ -35,6 +36,3 @@ zbus.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-http-body-util.workspace = true

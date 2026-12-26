@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
 pub const MAX_LABEL_BYTES: usize = 128;
+pub const MAX_ADDRESS_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct OperationId(pub u64);
@@ -44,6 +45,9 @@ pub struct TrackMetadata {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The radio station that plays this; `None` while the title is the
+    /// station itself.
+    pub station: Option<String>,
     pub art_url: Option<String>,
     pub duration: Option<Duration>,
     pub track_id: Option<String>,
@@ -151,6 +155,9 @@ pub struct Preset {
     pub item_id: String,
     pub title: Option<String>,
     pub subtitle: Option<String>,
+    /// The address of a cover or logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<String>,
 }
 
 impl Preset {
@@ -166,6 +173,10 @@ impl Preset {
                 .subtitle
                 .as_ref()
                 .is_none_or(|value| value.len() <= MAX_LABEL_BYTES)
+            && self
+                .artwork
+                .as_ref()
+                .is_none_or(|value| value.len() <= MAX_ADDRESS_BYTES)
     }
 }
 

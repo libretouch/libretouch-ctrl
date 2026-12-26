@@ -135,13 +135,15 @@ impl DisplayView {
         let playback = &state.playback;
         let source = playback.active_source.as_deref().unwrap_or_default();
         let text = |text: &Option<String>| text.as_deref().unwrap_or_default().trim().to_owned();
+        let name = playback
+            .metadata
+            .station
+            .as_ref()
+            .or_else(|| playback.available_sources.get(source))
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty());
         Self::Active {
-            source: playback
-                .available_sources
-                .get(source)
-                .filter(|name| !name.trim().is_empty())
-                .map_or(source, String::as_str)
-                .to_owned(),
+            source: name.unwrap_or(source).to_owned(),
             title: text(&playback.metadata.title),
             artist: text(&playback.metadata.artist),
             volume_percent: volume_percent(playback.volume),
@@ -718,6 +720,34 @@ mod tests {
         worker.await.unwrap();
         coordinator.shutdown().await.unwrap();
         coordinator_task.await.unwrap();
+    }
+
+    #[test]
+    fn a_station_that_says_what_it_plays_takes_the_place_of_the_source() {
+        let mut state = DeviceState {
+            operating_mode: OperatingMode::Active,
+            ..DeviceState::default()
+        };
+        let playback = &mut state.playback;
+        playback.active_source = Some("radio".into());
+        playback
+            .available_sources
+            .insert("radio".into(), "Internet Radio".into());
+        playback.metadata.title = Some("Bayern 3".into());
+        let shown = |state: &DeviceState| match DisplayView::from_state(state) {
+            DisplayView::Active {
+                source,
+                title,
+                artist,
+                ..
+            } => [title, artist, source],
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&state), ["Bayern 3", "", "Internet Radio"]);
+        state.playback.metadata.title = Some("Song".into());
+        state.playback.metadata.artist = Some("Band".into());
+        state.playback.metadata.station = Some("Bayern 3".into());
+        assert_eq!(shown(&state), ["Song", "Band", "Bayern 3"]);
     }
 
     #[test]
