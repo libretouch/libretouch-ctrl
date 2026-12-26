@@ -34,7 +34,7 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-rqrr = { version = "0.10", default-features = false }
+rqrr = { version = "0.11", default-features = false }
 
 [lints]
 workspace = true
