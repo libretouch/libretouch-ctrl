@@ -70,6 +70,7 @@ export interface Source {
   editable: boolean;
   can_next: boolean;
   can_previous: boolean;
+  can_seek: boolean;
   connected: boolean;
 }
 

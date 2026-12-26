@@ -152,6 +152,7 @@ pub struct SourceView {
     /// the end of a list.
     pub can_next: bool,
     pub can_previous: bool,
+    pub can_seek: bool,
 }
 
 /// A browse or search result.
@@ -721,6 +722,7 @@ pub mod fake {
                     editable: false,
                     can_next: *id == "bluetooth",
                     can_previous: *id == "bluetooth",
+                    can_seek: false,
                     connected: true,
                 })
                 .collect())

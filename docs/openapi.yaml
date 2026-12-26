@@ -759,7 +759,7 @@ components:
         bass: { type: integer, minimum: -9, maximum: 0, description: "Bass cut in steps of about 1.1 dB; 0 is flat" }
     Source:
       type: object
-      required: [id, name, active, connected, browsable, searchable, editable, can_next, can_previous]
+      required: [id, name, active, connected, browsable, searchable, editable, can_next, can_previous, can_seek]
       properties:
         id: { type: string }
         name: { type: string }
@@ -771,7 +771,8 @@ components:
         connected: { type: boolean, description: "False for a remembered device that is not there; activating it connects first, which can fail" }
         editable: { type: boolean, description: "Has a list the user can edit; its container is marked `writable`" }
         can_next: { type: boolean, description: "Whether `next` does anything; can change while it plays, at the end of a list" }
-        can_previous: { type: boolean, description: "Whether `previous` does anything" }
+        can_previous: { type: boolean, description: "Whether `previous` does anything: it goes to the track before, or to the beginning of this one" }
+        can_seek: { type: boolean, description: "Whether `seek` does anything; can change with the track" }
     Item:
       type: object
       required: [title, writable]

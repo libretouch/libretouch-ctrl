@@ -21,6 +21,7 @@ pub const CONTROL_INTERFACE: &str = "org.batahola.Control1";
 pub mod capability {
     pub const NEXT: u32 = 1 << 3;
     pub const PREVIOUS: u32 = 1 << 4;
+    pub const SEEK: u32 = 1 << 5;
     pub const BROWSE: u32 = 1 << 6;
     pub const SEARCH: u32 = 1 << 7;
     pub const EDITABLE: u32 = 1 << 15;

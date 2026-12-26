@@ -55,7 +55,11 @@
       {#if playback?.track.artist}<p class="ellipsis">{playback.track.artist}</p>{/if}
       {#if playback?.track.album}<p class="muted ellipsis">{playback.track.album}</p>{/if}
       {#if playback?.track.duration_ms && playback.position_ms !== null}
-        <Progress {playback} length={playback.track.duration_ms} />
+        <Progress
+          {playback}
+          length={playback.track.duration_ms}
+          seekable={(source?.can_seek ?? false) && playback.status !== 'stopped'}
+        />
       {:else if playback?.status === 'buffering'}
         <p class="muted">Connecting…</p>
       {:else if playback?.track.live && playback.status !== 'stopped'}
