@@ -52,7 +52,8 @@ Mode changes can also be achieved via push-buttons, IR remote, or network APIs.
 ## Settings
 
 The device name, the time until standby, night mode, bass, presets, radio
-stations and Wi-Fi are set in the browser app. A settings menu on the display is planned.
+stations and Wi-Fi are set in the browser app. A settings menu on the display is
+planned.
 
 Night mode dims the display between two times of the day and makes the speaker
 quieter: it lowers what full volume stands for, so the volume keeps its number
@@ -97,10 +98,15 @@ either directly on the device, or on the IR remote, or via a network API.
 On selection of a preset, the batahola source-plugin will be activated with
 the preset data.
 
+A preset is assigned in the browser app, from what is playing or from the list of
+a source. The *Presets* page shows them as pictures; after *Edit* there they can
+be swapped and cleared.
+
 ## Display
 
 The display shows the current track, or the codes and instructions for
-pairing, Wi-Fi setup and connecting a browser. In standby it is off.
+pairing, Wi-Fi setup and connecting a browser. In standby it is off. When a radio
+station tells what it plays, that is shown above the name of the station.
 
 Below something with a known length, a bar shows how far it has played. The
 radio has none.
@@ -141,6 +147,10 @@ device's own self-signed certificate. It reaches this daemon over the
 `org.libretouch.Control1` D-Bus interface and Batahola over
 `org.batahola.Control1`. The API is described in `docs/openapi.yaml`; the
 design is in `docs/http-api.md`.
+
+The device announces itself on the network under its own name: one called
+"Küche" is found at `https://kueche.local/`, and by the
+[Home Assistant integration](https://github.com/libretouch/libretouch-homeassistant).
 
 A browser or app enrolls by asking the device: the display shows its name
 and a six-digit code, the Aux key confirms and the power key denies. A

@@ -318,7 +318,7 @@ protocol and the D-Bus interfaces of the two daemons:
 - Interfaces keep only their own credentials. Settings stay with the daemons,
   so every interface sees the same state.
 
-`libretouch-http` is the first one. It serves a versioned REST API under
+`libretouch-http` is the only one so far. It serves a versioned REST API under
 `/api/v1`, an event stream, and the browser app, which uses the same API as any
 other client. Only HTTPS is served, with a key generated on the device; its
 self-signed certificate identifies the device to a client that pins it.
@@ -326,6 +326,17 @@ self-signed certificate identifies the device to a client that pins it.
 Network access alone never enrolls a client: a person confirms each one at the
 device after comparing a code. Every client has its own revocable credential,
 of which only a hash is stored.
+
+The device announces the API on the network under its own name. Home Assistant
+uses it like any other client: its
+[integration](https://github.com/libretouch/libretouch-homeassistant) runs
+there, so nothing is added on the device, whose memory is small.
+
+Covers and logos are often plain HTTP on the local network or a file on the
+device, which a browser could not load. libretouch-http therefore fetches each
+picture itself and serves it under a path that only it can make, so that it is
+not a proxy for any address a client names. Every source has a logo, and so
+every preset has a picture.
 
 ## Process security and lifecycle
 
@@ -366,8 +377,6 @@ amplifier shutdown, radio, or power loss. Those need a test on a device.
 
 ## Planned
 
-- **libretouch-mqtt:** Home Assistant discovery and state over MQTT, as a
-  second network interface next to libretouch-http.
 - **A settings menu** on devices with a display.
 - **Firmware updates.** The network-facing process will never open flash
   devices or accept a command to run. It passes an identified artifact to a

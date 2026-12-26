@@ -186,9 +186,9 @@ event: volume
 data: {"level":42,"muted":false}
 ```
 
-Event names: `device`, `power`, `playback`, `volume`, `sound`, `sources`,
-`presets`, `bluetooth`, `wifi`. On connect the server first sends every resource once,
-so a client needs no separate initial fetch. After 15 s without a change it
+Event names: `device`, `power`, `night`, `playback`, `volume`, `sound`,
+`sources`, `presets`, `bluetooth`, `wifi`. On connect the server first sends every
+resource once, so a client needs no separate initial fetch. After 15 s without a change it
 sends a `ping` event, by which a client can tell a quiet stream from a dead
 one. At most 8 concurrent event
 streams; the oldest is closed when a ninth arrives.
@@ -232,10 +232,13 @@ its certificate and gets its name from `GET /api/v1/device`.
   names get long cache lifetimes, `index.html` `no-cache`.
 - Strict Content-Security-Policy: `default-src 'self'`, no inline scripts.
 - Every page has the device name and a power button in its header.
-- Screens: *Playing* (artwork, title, transport, volume, mute), *Sources*
-  (choose, browse, search, play, edit stations, assign presets), *Presets*
-  (activate, clear), *Settings* (bass, Bluetooth pairing, Wi-Fi, name, time
-  until standby, version, enrolled clients with revoke and log out).
+- Screens: *Playing* (artwork, title, station, transport, position, volume,
+  mute, assign a preset), *Sources* (choose, browse, search, play, edit
+  stations, assign presets), *Presets* (activate; swap and clear after *Edit*),
+  *Settings* (bass, night mode, Bluetooth pairing, Wi-Fi, name, time until
+  standby, version, enrolled clients with revoke and log out).
+- What a source cannot do is not offered: next, previous, and dragging the
+  position.
 - Not enrolled: a *Connect* screen that starts an enrollment, shows the code,
   and tells the user which button to press.
 - State comes from the event stream; actions are the REST calls above.
