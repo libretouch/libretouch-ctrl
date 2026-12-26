@@ -95,6 +95,9 @@ pub struct TrackView {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The radio station that plays this; `None` while the title is the
+    /// station itself.
+    pub station: Option<String>,
     /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     pub duration_ms: Option<u64>,

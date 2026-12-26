@@ -37,6 +37,7 @@ export interface Track {
   title: string | null;
   artist: string | null;
   album: string | null;
+  station: string | null;
   artwork_url: string | null;
   duration_ms: number | null;
   live: boolean;

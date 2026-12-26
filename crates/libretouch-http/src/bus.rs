@@ -605,6 +605,7 @@ impl Player for BataholaBus {
                 title: track.title.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
+                station: track.station.clone(),
                 artwork_url: track.artwork_url.as_deref().and_then(artwork::path),
                 duration_ms: track.duration.map(millis),
                 live: track.duration.is_none(),

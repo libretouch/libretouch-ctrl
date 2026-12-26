@@ -112,7 +112,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PATCH /api/v1/power` | `{ standby_after_s }`: seconds without playback, 0 for never |
 | `GET /api/v1/night` | `{ enabled, start: "HH:MM", end: "HH:MM", fade_min: 1..60, brightness: 1..100, volume: 10..100, time_zone }`; `volume` is what full volume stands for at night, so `level` in `/volume` keeps its number |
 | `PATCH /api/v1/night` | any of these. The speaker does not know its time zone, so send it along with the times |
-| `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, artwork_url, duration_ms, live }, position_ms }`; `position_ms` is where playback was at the time of the answer. While playing it goes on by itself, and `events` reports only jumps |
+| `GET /api/v1/playback` | `{ status, source, track: { id, title, artist, album, station, artwork_url, duration_ms, live }, position_ms }`; `position_ms` is where playback was at the time of the answer. While playing it goes on by itself, and `events` reports only jumps. `station` is the radio station if it says what it plays; if not, `title` is the station |
 | `GET /api/v1/artwork/{id}` | A cover or logo. `artwork_url` in a track, item, preset or source is such a path on the device; it needs the credential like everything else, and is valid until the service restarts, after which the resources carry new ones. 404 for a path the device did not make, 502 if there is no picture |
 | `POST /api/v1/playback/{play,pause,stop,next,previous}` | 204 |
 | `POST /api/v1/playback/seek` | `{ position_ms }` |

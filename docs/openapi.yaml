@@ -734,6 +734,7 @@ components:
         title: { type: [string, "null"] }
         artist: { type: [string, "null"] }
         album: { type: [string, "null"] }
+        station: { type: [string, "null"], description: "The radio station that plays this; null while the title is the station itself" }
         artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         duration_ms: { type: [integer, "null"] }
         live: { type: boolean }

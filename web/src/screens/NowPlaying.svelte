@@ -15,6 +15,7 @@
   const sourceName = $derived(source?.name ?? playback?.source ?? '');
   // Only what a source lists can be started again, so only that can be a preset.
   const item = $derived(source?.browsable ? (playback?.track.id ?? null) : null);
+  const station = $derived(playback?.track.station ?? null);
   let choosing = $state(false);
   const playing = $derived(
     playback?.status === 'playing' || playback?.status === 'buffering',
@@ -49,7 +50,7 @@
   <section class="card stack">
     <Cover src={playback?.track.artwork_url} />
     <div>
-      <p class="muted ellipsis">{sourceName || 'No source'}</p>
+      <p class="muted ellipsis">{station ?? (sourceName || 'No source')}</p>
       <h2 class="title">{playback?.track.title ?? 'Nothing playing'}</h2>
       {#if playback?.track.artist}<p class="ellipsis">{playback.track.artist}</p>{/if}
       {#if playback?.track.album}<p class="muted ellipsis">{playback.track.album}</p>{/if}
@@ -78,9 +79,9 @@
         <PresetSlots
           source={source.id}
           {item}
-          title={playback?.track.title ?? null}
-          subtitle={playback?.track.artist ?? null}
-          artwork={playback?.track.artwork_url ?? null}
+          title={station ?? playback?.track.title ?? null}
+          subtitle={station ? null : (playback?.track.artist ?? null)}
+          artwork={station ? null : (playback?.track.artwork_url ?? null)}
           onsaved={() => (choosing = false)}
         />
       {/if}

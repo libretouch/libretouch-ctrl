@@ -537,6 +537,10 @@ fn next_volume(volume: f64, direction: VolumeDirection, step: f64) -> f64 {
 /// Not every client sends one along when it saves a preset, and it can move.
 fn learn_artwork(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     let playing = &state.playback;
+    if playing.metadata.station.is_some() {
+        // The cover of one song, not of the station that the preset is.
+        return;
+    }
     let (Some(source), Some(item), Some(artwork)) = (
         &playing.active_source,
         &playing.metadata.track_id,

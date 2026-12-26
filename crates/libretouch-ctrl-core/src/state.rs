@@ -45,6 +45,9 @@ pub struct TrackMetadata {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The radio station that plays this; `None` while the title is the
+    /// station itself.
+    pub station: Option<String>,
     pub art_url: Option<String>,
     pub duration: Option<Duration>,
     pub track_id: Option<String>,

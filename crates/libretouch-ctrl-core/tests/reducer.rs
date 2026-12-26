@@ -1118,9 +1118,19 @@ fn a_preset_gets_the_picture_of_what_it_plays() {
     );
     assert_eq!(persists(&again.effects), 0);
     playback.metadata.art_url = None;
-    let without = reduce(again.state, Event::PlaybackObserved(playback), policy());
+    let without = reduce(
+        again.state,
+        Event::PlaybackObserved(playback.clone()),
+        policy(),
+    );
     assert_eq!(without.state.presets, learned.state.presets);
     assert_eq!(persists(&without.effects), 0);
+
+    // Nor does what a station happens to play.
+    playback.metadata.station = Some("A".into());
+    playback.metadata.art_url = Some("http://a/song.png".into());
+    let song = reduce(without.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(song.state.presets, learned.state.presets);
 }
 
 fn amplifier_standby_requested(result: &libretouch_ctrl_core::Reduction) -> bool {
