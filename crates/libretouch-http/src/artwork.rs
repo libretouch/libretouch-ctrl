@@ -8,6 +8,9 @@
 //! That address contains the original one, signed: the device fetches only
 //! what a source has named, not what a client makes up. Nothing is kept, so a
 //! list of hundreds of stations costs no memory.
+//!
+//! The cover from a phone is no address but a file that Batahola keeps while
+//! the track is on.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
@@ -26,7 +29,7 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
@@ -40,6 +43,8 @@ const PREFIX: &str = "/api/v1/artwork/";
 const LOGO: &str = "source-";
 const SIGNATURE: usize = 16;
 const CERTIFICATES: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// Where Batahola and its plugins put files for others.
+const FILES: &str = "file:///run/batahola/";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 4;
 /// To the start of the answer.
@@ -83,9 +88,17 @@ fn signature(url: &str) -> [u8; SIGNATURE] {
     signature
 }
 
+fn is_web(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn is_file(url: &str) -> bool {
+    url.starts_with(FILES) && !url.split('/').any(|part| part == "..")
+}
+
 /// The path at which the device serves the picture that is at `url`.
 pub fn path(url: &str) -> Option<String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_web(url) && !is_file(url) {
         return None;
     }
     let mut signed = signature(url).to_vec();
@@ -98,10 +111,10 @@ pub fn logo_path(icon: &str) -> Option<String> {
     logo::name(icon).map(|name| format!("{PREFIX}{LOGO}{name}"))
 }
 
-/// The address that a [`path`] stands for. `None` also for one from before the
-/// last start.
+/// The address that a [`path`] stands for, to keep it. `None` also for one from
+/// before the last start, and for a file, which is gone soon.
 pub fn original(path: &str) -> Option<String> {
-    open(path.strip_prefix(PREFIX)?)
+    open(path.strip_prefix(PREFIX)?).filter(|url| is_web(url))
 }
 
 /// The address inside the last segment of a [`path`].
@@ -130,11 +143,35 @@ pub async fn serve(id: &str) -> Result<Response, Problem> {
         return Ok(picture("image/svg+xml", Body::from(logo)));
     }
     let url = open(id).ok_or_else(Problem::not_found)?;
-    let answer = fetch(&url, allowed).await.map_err(|detail| {
+    let answer = match url.strip_prefix("file://") {
+        Some(file) => read(file).await,
+        None => fetch(&url, allowed).await,
+    };
+    let answer = answer.map_err(|detail| {
         tracing::debug!(%detail, "no picture");
         Problem::new(StatusCode::BAD_GATEWAY, "upstream_failed").detail(detail)
     })?;
     Ok(answer)
+}
+
+/// The picture in a file, which is small enough to be read at once.
+async fn read(file: &str) -> Result<Response, String> {
+    let file = tokio::fs::File::open(file)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| error.to_string())?;
+    let kind = if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else {
+        return Err("not a picture".to_owned());
+    };
+    Ok(picture(kind, Body::from(bytes)))
 }
 
 async fn fetch(url: &str, allowed: fn(IpAddr) -> bool) -> Result<Response, String> {
@@ -325,7 +362,7 @@ async fn client_config() -> Result<Arc<ClientConfig>, String> {
 #[cfg(test)]
 mod tests {
     use http_body_util::BodyExt as _;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -352,6 +389,34 @@ mod tests {
         assert_eq!(open(&URL_SAFE_NO_PAD.encode("http://a/")), None);
         assert_eq!(open("???"), None);
         assert_eq!(open(""), None);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_served_only_from_batahola_and_not_kept() {
+        let cover = "file:///run/batahola/bluetooth/cover-1";
+        let served = path(cover).unwrap();
+        assert_eq!(open(&id(cover)).as_deref(), Some(cover));
+        assert_eq!(original(&served), None);
+        assert_eq!(path("file:///run/batahola/../secret"), None);
+        assert_eq!(path("file:///run/bataholas"), None);
+
+        let file = std::env::temp_dir().join(format!("artwork-{}", std::process::id()));
+        let name = file.to_str().unwrap();
+        for (bytes, kind) in [
+            (&b"\xff\xd8\xff\xe0"[..], Some("image/jpeg")),
+            (b"\x89PNG\r\n", Some("image/png")),
+            (b"<svg>", None),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            let answer = read(name).await.ok();
+            let given = answer.as_ref().map(|answer| {
+                let kind = &answer.headers()[header::CONTENT_TYPE];
+                kind.to_str().unwrap()
+            });
+            assert_eq!(given, kind);
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(read(name).await.is_err());
     }
 
     #[test]
