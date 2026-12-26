@@ -40,6 +40,7 @@ const KEY_ART_URL: &str = "mpris:artUrl";
 const KEY_TITLE: &str = "xesam:title";
 const KEY_ARTIST: &str = "xesam:artist";
 const KEY_ALBUM: &str = "xesam:album";
+const KEY_STATION: &str = "batahola:station";
 
 /// Why a source took the audio path, as carried by `SourceActivated`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,6 +180,7 @@ pub fn decode_metadata(map: &MetadataMap) -> TrackMetadata {
         title: get_string(map, KEY_TITLE),
         artist: get_string(map, KEY_ARTIST),
         album: get_string(map, KEY_ALBUM),
+        station: get_string(map, KEY_STATION),
         art_url: get_string(map, KEY_ART_URL),
         duration,
         track_id: get_string(map, KEY_TRACK_ID),
@@ -237,6 +239,7 @@ mod tests {
             (KEY_TITLE.into(), entry(Variant::from("Title"))),
             (KEY_ARTIST.into(), entry(Variant::from("Artist"))),
             (KEY_ALBUM.into(), entry(Variant::from("Album"))),
+            (KEY_STATION.into(), entry(Variant::from("Station"))),
             (KEY_LENGTH.into(), entry(Variant::from(90_000_000_i64))),
             (
                 KEY_ART_URL.into(),
@@ -252,6 +255,7 @@ mod tests {
                 title: Some("Title".into()),
                 artist: Some("Artist".into()),
                 album: Some("Album".into()),
+                station: Some("Station".into()),
                 art_url: Some("https://example.org/a.jpg".into()),
                 duration: Some(Duration::from_secs(90)),
                 track_id: Some("station-1".into()),

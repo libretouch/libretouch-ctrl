@@ -19,6 +19,9 @@ pub const CONTROL_INTERFACE: &str = "org.batahola.Control1";
 
 /// Capability bits of a source.
 pub mod capability {
+    pub const NEXT: u32 = 1 << 3;
+    pub const PREVIOUS: u32 = 1 << 4;
+    pub const SEEK: u32 = 1 << 5;
     pub const BROWSE: u32 = 1 << 6;
     pub const SEARCH: u32 = 1 << 7;
     pub const EDITABLE: u32 = 1 << 15;
@@ -67,6 +70,7 @@ const KEY_ART_URL: &str = "mpris:artUrl";
 const KEY_TITLE: &str = "xesam:title";
 const KEY_ARTIST: &str = "xesam:artist";
 const KEY_ALBUM: &str = "xesam:album";
+const KEY_STATION: &str = "batahola:station";
 const KEY_GENRE: &str = "xesam:genre";
 const KEY_COMMENT: &str = "xesam:comment";
 const KEY_URL: &str = "xesam:url";
@@ -80,6 +84,7 @@ pub struct Item {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub station: Option<String>,
     pub genre: Option<String>,
     pub comment: Option<String>,
     pub artwork_url: Option<String>,
@@ -102,6 +107,7 @@ pub fn decode(map: &MetadataMap) -> Item {
         title: text(KEY_TITLE),
         artist: text(KEY_ARTIST),
         album: text(KEY_ALBUM),
+        station: text(KEY_STATION),
         genre: text(KEY_GENRE),
         comment: text(KEY_COMMENT),
         artwork_url: text(KEY_ART_URL),
@@ -216,6 +222,7 @@ mod tests {
             "xesam:title",
             "xesam:artist",
             "xesam:album",
+            "batahola:station",
             "xesam:genre",
             "xesam:comment",
             "xesam:url",
@@ -234,6 +241,7 @@ mod tests {
                 title: is("xesam:title"),
                 artist: is("xesam:artist"),
                 album: is("xesam:album"),
+                station: is("batahola:station"),
                 genre: is("xesam:genre"),
                 comment: is("xesam:comment"),
                 artwork_url: is("mpris:artUrl"),

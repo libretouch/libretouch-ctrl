@@ -123,10 +123,13 @@ export class Api {
       item_id: preset.item_id,
       title: preset.title ?? undefined,
       subtitle: preset.subtitle ?? undefined,
+      artwork_url: preset.artwork_url ?? undefined,
     });
   clearPreset = (slot: number) => this.request<void>('DELETE', `/presets/${slot}`);
   activatePreset = (slot: number) =>
     this.request<void>('POST', `/presets/${slot}/activate`);
+  swapPresets = (slot: number, other: number) =>
+    this.request<void>('POST', `/presets/${slot}/swap`, { with: other });
   openBluetoothPairing = () => this.request<void>('POST', '/bluetooth/pairing');
   wifiNetworks = () => this.request<WifiNetwork[]>('GET', '/wifi/networks');
   joinWifi = (ssid: string, password: string, hidden: boolean) =>

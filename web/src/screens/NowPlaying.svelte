@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Cover from '../lib/Cover.svelte';
   import Icon from '../lib/Icon.svelte';
   import PresetSlots from '../lib/PresetSlots.svelte';
   import Progress from '../lib/Progress.svelte';
@@ -14,6 +15,7 @@
   const sourceName = $derived(source?.name ?? playback?.source ?? '');
   // Only what a source lists can be started again, so only that can be a preset.
   const item = $derived(source?.browsable ? (playback?.track.id ?? null) : null);
+  const station = $derived(playback?.track.station ?? null);
   let choosing = $state(false);
   const playing = $derived(
     playback?.status === 'playing' || playback?.status === 'buffering',
@@ -46,16 +48,18 @@
   </section>
 {:else}
   <section class="card stack">
-    {#if playback?.track.artwork_url}
-      <img class="artwork" src={playback.track.artwork_url} alt="" referrerpolicy="no-referrer" />
-    {/if}
+    <Cover src={playback?.track.artwork_url} />
     <div>
-      <p class="muted ellipsis">{sourceName || 'No source'}</p>
+      <p class="muted ellipsis">{station ?? (sourceName || 'No source')}</p>
       <h2 class="title">{playback?.track.title ?? 'Nothing playing'}</h2>
       {#if playback?.track.artist}<p class="ellipsis">{playback.track.artist}</p>{/if}
       {#if playback?.track.album}<p class="muted ellipsis">{playback.track.album}</p>{/if}
       {#if playback?.track.duration_ms && playback.position_ms !== null}
-        <Progress {playback} length={playback.track.duration_ms} />
+        <Progress
+          {playback}
+          length={playback.track.duration_ms}
+          seekable={(source?.can_seek ?? false) && playback.status !== 'stopped'}
+        />
       {:else if playback?.status === 'buffering'}
         <p class="muted">Connecting…</p>
       {:else if playback?.track.live && playback.status !== 'stopped'}
@@ -63,13 +67,13 @@
       {/if}
     </div>
     <div class="row transport">
-      <button class="icon" aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}><Icon name="previous" /></button>
+      <button class={['icon', { absent: !source?.can_previous }]} aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}><Icon name="previous" /></button>
       <button
         class="icon primary"
         aria-label={playing ? 'Pause' : 'Play'}
         onclick={() => notice.run(() => api.transport(playing ? 'pause' : 'play'))}
       ><Icon name={playing ? 'pause' : 'play'} /></button>
-      <button class="icon" aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
+      <button class={['icon', { absent: !source?.can_next }]} aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
     </div>
     {#if source && item}
       <button aria-expanded={choosing} onclick={() => (choosing = !choosing)}>
@@ -79,8 +83,9 @@
         <PresetSlots
           source={source.id}
           {item}
-          title={playback?.track.title ?? null}
-          subtitle={playback?.track.artist ?? null}
+          title={station ?? playback?.track.title ?? null}
+          subtitle={station ? null : (playback?.track.artist ?? null)}
+          artwork={station ? null : (playback?.track.artwork_url ?? null)}
           onsaved={() => (choosing = false)}
         />
       {/if}
@@ -113,19 +118,14 @@
 {/if}
 
 <style>
-  .artwork {
-    width: 100%;
-    max-width: 18rem;
-    aspect-ratio: 1;
-    object-fit: cover;
-    border-radius: 10px;
-    display: block;
-    margin: 0 auto;
-  }
-
   .title {
     font-size: 1.3rem;
     margin: 0.2rem 0;
+  }
+
+  /* Keeps its place, so that the play button stays in the middle. */
+  .absent {
+    visibility: hidden;
   }
 
   .transport {

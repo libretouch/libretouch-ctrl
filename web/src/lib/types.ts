@@ -37,6 +37,7 @@ export interface Track {
   title: string | null;
   artist: string | null;
   album: string | null;
+  station: string | null;
   artwork_url: string | null;
   duration_ms: number | null;
   live: boolean;
@@ -61,10 +62,15 @@ export interface Sound {
 export interface Source {
   id: string;
   name: string;
+  icon: string | null;
+  artwork_url: string | null;
   active: boolean;
   browsable: boolean;
   searchable: boolean;
   editable: boolean;
+  can_next: boolean;
+  can_previous: boolean;
+  can_seek: boolean;
   connected: boolean;
 }
 
@@ -86,6 +92,7 @@ export interface Preset {
   item_id: string | null;
   title: string | null;
   subtitle: string | null;
+  artwork_url: string | null;
   availability: Availability;
 }
 

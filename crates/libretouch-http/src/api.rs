@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::clients::{ClientKind, ClientStore};
 use crate::enroll::{EnrollError, Enrollments, Poll};
 use crate::events::Streams;
-use crate::ports::{BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, NightView, Player, Transport};
+use crate::ports::{
+    self, BASS_MAX, BASS_MIN, Device, ItemEdit, Mode, NightView, Player, Transport,
+};
 use crate::problem::Problem;
 
 /// Name of the browser session cookie.
@@ -120,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/night", get(get_night).patch(patch_night))
         .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/playback/{action}", post(post_playback))
+        .route("/api/v1/artwork/{id}", get(get_artwork))
         .route("/api/v1/volume", get(get_volume).patch(patch_volume))
         .route("/api/v1/sound", get(get_sound).patch(patch_sound))
         .route("/api/v1/sources", get(get_sources))
@@ -137,6 +140,7 @@ pub fn router(state: AppState) -> Router {
             put(put_preset).delete(delete_preset),
         )
         .route("/api/v1/presets/{slot}/activate", post(activate_preset))
+        .route("/api/v1/presets/{slot}/swap", post(swap_presets))
         .route("/api/v1/bluetooth", get(get_bluetooth))
         .route("/api/v1/bluetooth/pairing", post(open_pairing))
         .route("/api/v1/wifi", get(get_wifi).patch(patch_wifi))
@@ -173,7 +177,8 @@ pub fn router(state: AppState) -> Router {
 async fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
@@ -332,6 +337,10 @@ async fn patch_night(
 }
 
 // --- playback, volume, sound --------------------------------------------
+
+async fn get_artwork(Path(id): Path<String>) -> Result<Response, Problem> {
+    crate::artwork::serve(&id).await
+}
 
 async fn get_playback(State(state): State<AppState>) -> Result<Response, Problem> {
     Ok(Json(state.player.playback().await?).into_response())
@@ -561,7 +570,7 @@ fn slot(value: u8) -> Result<u8, Problem> {
 }
 
 async fn get_presets(State(state): State<AppState>) -> Result<Response, Problem> {
-    Ok(Json(state.device.presets().await?).into_response())
+    Ok(Json(ports::presets(&*state.device, &*state.player).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -573,6 +582,8 @@ struct PresetRequest {
     title: Option<String>,
     #[serde(default)]
     subtitle: Option<String>,
+    #[serde(default)]
+    artwork_url: Option<String>,
 }
 
 async fn put_preset(
@@ -581,6 +592,11 @@ async fn put_preset(
     Body(request): Body<PresetRequest>,
 ) -> Result<Response, Problem> {
     let slot = slot(value)?;
+    // A preset without its picture is better than none.
+    let artwork = request
+        .artwork_url
+        .as_deref()
+        .and_then(crate::artwork::original);
     state
         .device
         .assign_preset(
@@ -589,9 +605,10 @@ async fn put_preset(
             &request.item_id,
             request.title.as_deref().unwrap_or_default(),
             request.subtitle.as_deref().unwrap_or_default(),
+            artwork.as_deref().unwrap_or_default(),
         )
         .await?;
-    let presets = state.device.presets().await?;
+    let presets = ports::presets(&*state.device, &*state.player).await?;
     let preset = presets
         .into_iter()
         .find(|preset| preset.slot == slot)
@@ -612,6 +629,22 @@ async fn activate_preset(
     Path(value): Path<u8>,
 ) -> Result<StatusCode, Problem> {
     state.device.activate_preset(slot(value)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwapRequest {
+    with: u8,
+}
+
+async fn swap_presets(
+    State(state): State<AppState>,
+    Path(value): Path<u8>,
+    Body(request): Body<SwapRequest>,
+) -> Result<StatusCode, Problem> {
+    let (one, other) = (slot(value)?, slot(request.with)?);
+    state.device.swap_presets(one, other).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -896,6 +929,7 @@ pub const ROUTES: &[&str] = &[
     "GET /api/v1/night",
     "PATCH /api/v1/night",
     "GET /api/v1/playback",
+    "GET /api/v1/artwork/{id}",
     "POST /api/v1/playback/{action}",
     "GET /api/v1/volume",
     "PATCH /api/v1/volume",
@@ -913,6 +947,7 @@ pub const ROUTES: &[&str] = &[
     "PUT /api/v1/presets/{slot}",
     "DELETE /api/v1/presets/{slot}",
     "POST /api/v1/presets/{slot}/activate",
+    "POST /api/v1/presets/{slot}/swap",
     "GET /api/v1/bluetooth",
     "POST /api/v1/bluetooth/pairing",
     "GET /api/v1/wifi",

@@ -47,7 +47,7 @@ pub async fn read(name: &str, device: &dyn Device, player: &dyn Player) -> Optio
         "device" => serde_json::to_value(device.device().await.ok()?),
         "power" => serde_json::to_value(device.power().await.ok()?),
         "night" => serde_json::to_value(device.night().await.ok()?),
-        "presets" => serde_json::to_value(device.presets().await.ok()?),
+        "presets" => serde_json::to_value(crate::ports::presets(device, player).await.ok()?),
         "bluetooth" => serde_json::to_value(device.bluetooth().await.ok()?),
         "wifi" => serde_json::to_value(device.wifi().await.ok()?),
         "playback" => serde_json::to_value(player.playback().await.ok()?),

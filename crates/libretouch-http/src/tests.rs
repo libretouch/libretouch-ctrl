@@ -187,6 +187,10 @@ async fn transport_seek_and_sources() {
     );
     let (_, sources) = h.call(Method::GET, "/api/v1/sources", None).await;
     assert_eq!(sources[1]["active"], true);
+    assert_eq!(sources[1]["can_next"], true);
+    assert_eq!(sources[0]["can_next"], false);
+    assert_eq!(sources[0]["can_previous"], false);
+    assert_eq!(sources[0]["can_seek"], false);
     assert_eq!(
         h.call(Method::POST, "/api/v1/sources/nope/activate", None)
             .await
@@ -293,16 +297,44 @@ async fn items_are_added_changed_and_removed() {
 #[tokio::test]
 async fn presets_are_assigned_activated_and_cleared() {
     let h = Harness::new("http-presets");
+    let picture = crate::artwork::path("http://a/b.png").unwrap();
     let (status, body) = h
         .call(
             Method::PUT,
             "/api/v1/presets/2",
-            Some(json!({"source_id": "radio", "item_id": "a", "title": "Jazz"})),
+            Some(json!({
+                "source_id": "radio", "item_id": "a", "title": "Jazz", "artwork_url": picture
+            })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["title"], "Jazz");
     assert_eq!(body["availability"], "available");
+    assert_eq!(body["artwork_url"], picture);
+    // A picture that did not come from the device is left out.
+    let (status, body) = h
+        .call(
+            Method::PUT,
+            "/api/v1/presets/3",
+            Some(json!({"source_id": "radio", "item_id": "a", "artwork_url": "http://a/b.png"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["artwork_url"].is_null());
+    // One that has none shows what kind of source it is from.
+    let (_, body) = h
+        .call(
+            Method::PUT,
+            "/api/v1/presets/4",
+            Some(json!({"source_id": "bluetooth", "item_id": "a"})),
+        )
+        .await;
+    let (_, sources) = h.call(Method::GET, "/api/v1/sources", None).await;
+    let logo = sources[1]["artwork_url"].as_str().unwrap();
+    assert_eq!(body["artwork_url"], logo);
+    let (status, headers, _) = h.send(h.request(Method::GET, logo, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/svg+xml");
     assert_eq!(
         h.call(Method::POST, "/api/v1/presets/2/activate", None)
             .await
@@ -323,6 +355,29 @@ async fn presets_are_assigned_activated_and_cleared() {
         h.call(Method::DELETE, "/api/v1/presets/7", None).await.0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn presets_change_places() {
+    let h = Harness::new("http-preset-swap");
+    let preset = json!({"source_id": "radio", "item_id": "a"});
+    h.call(Method::PUT, "/api/v1/presets/2", Some(preset)).await;
+    let swap = async |path: &str, with: u8| {
+        h.call(Method::POST, path, Some(json!({ "with": with })))
+            .await
+            .0
+    };
+    assert_eq!(
+        swap("/api/v1/presets/2/swap", 5).await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, presets) = h.call(Method::GET, "/api/v1/presets", None).await;
+    assert_eq!(presets[1]["availability"], "empty");
+    assert_eq!(presets[4]["item_id"], "a");
+    assert_eq!(presets[4]["slot"], 5);
+    for (path, with) in [("/api/v1/presets/2/swap", 7), ("/api/v1/presets/0/swap", 1)] {
+        assert_eq!(swap(path, with).await, StatusCode::NOT_FOUND);
+    }
 }
 
 #[tokio::test]
@@ -682,4 +737,22 @@ async fn every_listed_route_is_routed() {
         let (status, _, _) = h.send(request).await;
         assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{route}");
     }
+}
+
+#[tokio::test]
+async fn a_picture_needs_a_credential_and_an_address_from_the_device() {
+    let h = Harness::new("http-artwork");
+    let path = crate::artwork::path("http://127.0.0.1:1/a.png").unwrap();
+    assert_eq!(
+        h.send(open(Method::GET, &path, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = h
+        .call(Method::GET, "/api/v1/artwork/aHR0cDovL2EvYi5wbmc", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, body) = h.send(h.request(Method::GET, &path, None)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["type"], "upstream_failed");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }

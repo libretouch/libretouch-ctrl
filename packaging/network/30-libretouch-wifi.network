@@ -7,6 +7,8 @@ RequiredForOnline=no
 
 [Network]
 DHCP=yes
+# To be found by clients; see libretouch-http.dnssd.
+MulticastDNS=yes
 
 # A cable is preferred while one is connected.
 [DHCPv4]

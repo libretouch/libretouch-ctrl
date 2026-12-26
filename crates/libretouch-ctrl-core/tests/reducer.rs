@@ -990,6 +990,7 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
         item_id: "opaque-item".into(),
         title: Some("Station".into()),
         subtitle: None,
+        artwork: None,
     };
     let slot = PresetSlot::new(1).unwrap();
     let assigned = command(
@@ -1023,6 +1024,113 @@ fn preset_assignment_is_validated_persisted_and_retained_for_activation() {
                 item_id: preset.item_id,
             }))
     );
+}
+
+#[test]
+fn presets_are_swapped_also_with_an_empty_slot() {
+    let mut state = active(PlaybackStatus::Stopped);
+    let preset = |item: &str| Preset {
+        source_id: "radio".into(),
+        item_id: item.into(),
+        title: None,
+        subtitle: None,
+        artwork: None,
+    };
+    state.presets[0] = Some(preset("a"));
+    state.presets[1] = Some(preset("b"));
+    let swap = |state, one, other| {
+        command(
+            state,
+            Command::SwapPresets(
+                PresetSlot::new(one).unwrap(),
+                PresetSlot::new(other).unwrap(),
+            ),
+            CommandOrigin::Api {
+                client_id: "owner".into(),
+            },
+        )
+    };
+    let items = |state: &DeviceState| {
+        state
+            .presets
+            .iter()
+            .map(|preset| {
+                preset
+                    .as_ref()
+                    .map_or("-", |preset| &preset.item_id)
+                    .to_owned()
+            })
+            .collect::<String>()
+    };
+    let persists = |effects: &[Effect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(_)))
+    };
+    let swapped = swap(state, 1, 2);
+    assert_eq!(items(&swapped.state), "ba----");
+    assert!(persists(&swapped.effects));
+    let moved = swap(swapped.state, 6, 1);
+    assert_eq!(items(&moved.state), "-a---b");
+    assert!(!persists(&swap(moved.state, 2, 2).effects));
+}
+
+#[test]
+fn a_preset_gets_the_picture_of_what_it_plays() {
+    let mut state = active(PlaybackStatus::Playing);
+    let preset = |item: &str| Preset {
+        source_id: "radio".into(),
+        item_id: item.into(),
+        title: None,
+        subtitle: None,
+        artwork: None,
+    };
+    state.presets[0] = Some(preset("a"));
+    state.presets[1] = Some(preset("b"));
+    let mut playback = state.playback.clone();
+    playback.active_source = Some("radio".into());
+    playback.metadata.track_id = Some("a".into());
+    playback.metadata.art_url = Some("http://a/logo.png".into());
+    let persists = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Persist(_)))
+            .count()
+    };
+
+    let learned = reduce(state, Event::PlaybackObserved(playback.clone()), policy());
+    let artwork = |slot: usize| {
+        learned.state.presets[slot]
+            .as_ref()
+            .unwrap()
+            .artwork
+            .clone()
+    };
+    assert_eq!(artwork(0).as_deref(), Some("http://a/logo.png"));
+    assert_eq!(artwork(1), None);
+    assert_eq!(persists(&learned.effects), 1);
+
+    // Once is enough, and a moment without a picture does not lose it.
+    let again = reduce(
+        learned.state.clone(),
+        Event::PlaybackObserved(playback.clone()),
+        policy(),
+    );
+    assert_eq!(persists(&again.effects), 0);
+    playback.metadata.art_url = None;
+    let without = reduce(
+        again.state,
+        Event::PlaybackObserved(playback.clone()),
+        policy(),
+    );
+    assert_eq!(without.state.presets, learned.state.presets);
+    assert_eq!(persists(&without.effects), 0);
+
+    // Nor does what a station happens to play.
+    playback.metadata.station = Some("A".into());
+    playback.metadata.art_url = Some("http://a/song.png".into());
+    let song = reduce(without.state, Event::PlaybackObserved(playback), policy());
+    assert_eq!(song.state.presets, learned.state.presets);
 }
 
 fn amplifier_standby_requested(result: &libretouch_ctrl_core::Reduction) -> bool {

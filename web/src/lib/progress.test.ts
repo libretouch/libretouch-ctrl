@@ -11,6 +11,7 @@ const at = (status: PlaybackStatus): Playback => ({
     title: 'Song',
     artist: null,
     album: null,
+    station: null,
     artwork_url: null,
     duration_ms: 180_000,
     live: false,

@@ -119,6 +119,25 @@ paths:
               schema: { $ref: "#/components/schemas/Playback" }
         default: { $ref: "#/components/responses/Problem" }
 
+  /artwork/{id}:
+    get:
+      summary: A cover or logo
+      description: >
+        Where `artwork_url` of a track or an item leads. The device fetches
+        the picture from wherever the source found it.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The picture
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Problem" }
+
   /playback/{action}:
     post:
       summary: Transport (play, pause, stop, next, previous) or seek
@@ -347,6 +366,7 @@ paths:
                 item_id: { type: string }
                 title: { type: string, maxLength: 128 }
                 subtitle: { type: string, maxLength: 128 }
+                artwork_url: { type: string, description: "The `artwork_url` of the item or track; ignored if the device did not make it" }
       responses:
         "200":
           description: The preset
@@ -365,6 +385,25 @@ paths:
     post:
       summary: Play a preset
       parameters: [{ $ref: "#/components/parameters/Slot" }]
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Problem" }
+
+  /presets/{slot}/swap:
+    post:
+      summary: Exchange what two slots have
+      description: Either may be empty, which moves the preset.
+      parameters: [{ $ref: "#/components/parameters/Slot" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [with]
+              properties:
+                with: { type: integer, minimum: 1, maximum: 6 }
       responses:
         "204": { description: Done }
         default: { $ref: "#/components/responses/Problem" }
@@ -695,7 +734,8 @@ components:
         title: { type: [string, "null"] }
         artist: { type: [string, "null"] }
         album: { type: [string, "null"] }
-        artwork_url: { type: [string, "null"] }
+        station: { type: [string, "null"], description: "The radio station that plays this; null while the title is the station itself" }
+        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         duration_ms: { type: [integer, "null"] }
         live: { type: boolean }
     Playback:
@@ -719,15 +759,20 @@ components:
         bass: { type: integer, minimum: -9, maximum: 0, description: "Bass cut in steps of about 1.1 dB; 0 is flat" }
     Source:
       type: object
-      required: [id, name, active, connected, browsable, searchable, editable]
+      required: [id, name, active, connected, browsable, searchable, editable, can_next, can_previous, can_seek]
       properties:
         id: { type: string }
         name: { type: string }
+        icon: { type: [string, "null"], description: "What kind of thing it is, as a freedesktop.org icon name: `bluetooth`, `radio`, `network-server`, `audio-input-line` or others" }
+        artwork_url: { type: [string, "null"], description: "A logo for that kind; a path on the device, `/api/v1/artwork/{id}`" }
         active: { type: boolean }
         browsable: { type: boolean }
         searchable: { type: boolean }
         connected: { type: boolean, description: "False for a remembered device that is not there; activating it connects first, which can fail" }
         editable: { type: boolean, description: "Has a list the user can edit; its container is marked `writable`" }
+        can_next: { type: boolean, description: "Whether `next` does anything; can change while it plays, at the end of a list" }
+        can_previous: { type: boolean, description: "Whether `previous` does anything: it goes to the track before, or to the beginning of this one" }
+        can_seek: { type: boolean, description: "Whether `seek` does anything; can change with the track" }
     Item:
       type: object
       required: [title, writable]
@@ -735,7 +780,7 @@ components:
         id: { type: [string, "null"], description: "What /items/play takes; null for a container that cannot be played whole" }
         title: { type: string }
         subtitle: { type: [string, "null"] }
-        artwork_url: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"], description: "A path on the device, `/api/v1/artwork/{id}`" }
         container_path: { type: [string, "null"], description: "The path to browse into, for a container" }
         url: { type: [string, "null"], description: "The media's address, for an item the user can edit" }
         writable: { type: boolean, description: "A container items can be added to, or an item that can be changed and removed" }
@@ -748,6 +793,7 @@ components:
         item_id: { type: [string, "null"] }
         title: { type: [string, "null"] }
         subtitle: { type: [string, "null"] }
+        artwork_url: { type: [string, "null"], description: "Its picture, or the logo of its source; a path on the device, `/api/v1/artwork/{id}`" }
         availability: { type: string, enum: [available, unavailable, empty] }
     Bluetooth:
       type: object

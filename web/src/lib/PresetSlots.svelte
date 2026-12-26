@@ -9,15 +9,22 @@
     item: string;
     title: string | null;
     subtitle: string | null;
+    artwork: string | null;
     onsaved: () => void;
   }
-  const { source, item, title, subtitle, onsaved }: Props = $props();
+  const { source, item, title, subtitle, artwork, onsaved }: Props = $props();
 
   const presets = $derived(live.resources.presets ?? []);
 
   async function save(slot: number) {
     await notice.run(async () => {
-      await api.assignPreset(slot, { source_id: source, item_id: item, title, subtitle });
+      await api.assignPreset(slot, {
+        source_id: source,
+        item_id: item,
+        title,
+        subtitle,
+        artwork_url: artwork,
+      });
       notice.show(`Saved as preset ${slot}`);
       onsaved();
     });

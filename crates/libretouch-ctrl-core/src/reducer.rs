@@ -114,6 +114,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 }
             }
             state.playback = playback;
+            learn_artwork(&mut state, &mut effects);
 
             if matches!(state.operating_mode, OperatingMode::Starting)
                 && state.playback.connected
@@ -418,6 +419,14 @@ fn handle_command(
             state.presets[usize::from(slot.get() - 1)] = None;
             effects.push(persist(state));
         }
+        Command::SwapPresets(one, other) => {
+            if one != other {
+                state
+                    .presets
+                    .swap(usize::from(one.get() - 1), usize::from(other.get() - 1));
+                effects.push(persist(state));
+            }
+        }
         Command::BeginBluetoothPairing => {
             begin_bluetooth_pairing(state, origin, policy, effects);
         }
@@ -522,6 +531,39 @@ fn next_volume(volume: f64, direction: VolumeDirection, step: f64) -> f64 {
     };
     // Without the rounding, 7 × 0.1 is slightly more than 0.7.
     ((target * step * 1e6).round() / 1e6).clamp(0.0, 1.0)
+}
+
+/// Keep the picture of what is playing with the presets that stand for it.
+/// Not every client sends one along when it saves a preset, and it can move.
+fn learn_artwork(state: &mut DeviceState, effects: &mut Vec<Effect>) {
+    let playing = &state.playback;
+    if playing.metadata.station.is_some() {
+        // The cover of one song, not of the station that the preset is.
+        return;
+    }
+    let (Some(source), Some(item), Some(artwork)) = (
+        &playing.active_source,
+        &playing.metadata.track_id,
+        &playing.metadata.art_url,
+    ) else {
+        return;
+    };
+    if artwork.is_empty() || artwork.len() > crate::state::MAX_ADDRESS_BYTES {
+        return;
+    }
+    let mut changed = false;
+    for preset in state.presets.iter_mut().flatten() {
+        if preset.source_id == *source
+            && preset.item_id == *item
+            && preset.artwork.as_ref() != Some(artwork)
+        {
+            preset.artwork = Some(artwork.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        effects.push(persist(state));
+    }
 }
 
 fn persist(state: &DeviceState) -> Effect {

@@ -1,0 +1,8 @@
+# Announces the API on the local network, so that clients such as Home
+# Assistant find the device. The name only has to be unique: systemd-resolved
+# announces another host name when a second device has the same. Clients
+# recognise a device by its certificate and read its name from the API.
+[Service]
+Name=%H
+Type=_libretouch._tcp
+Port=443

@@ -95,6 +95,10 @@ pub struct TrackView {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The radio station that plays this; `None` while the title is the
+    /// station itself.
+    pub station: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     pub duration_ms: Option<u64>,
     pub live: bool,
@@ -130,6 +134,12 @@ pub const BASS_MAX: i32 = 0;
 pub struct SourceView {
     pub id: String,
     pub name: String,
+    /// What kind of thing it is, as a name of the freedesktop.org icon theme;
+    /// `None` if the source does not say.
+    pub icon: Option<String>,
+    /// A logo for that kind; a path on the device itself, see
+    /// [`crate::artwork`].
+    pub artwork_url: Option<String>,
     pub active: bool,
     /// Whether it is there now. Activating one that is not connects to it
     /// first, which takes a few seconds and can fail.
@@ -138,6 +148,11 @@ pub struct SourceView {
     pub searchable: bool,
     /// Whether it has a list the user can edit; see [`ItemView::writable`].
     pub editable: bool,
+    /// Whether there is a next track to go to. Can change while it plays, at
+    /// the end of a list.
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_seek: bool,
 }
 
 /// A browse or search result.
@@ -148,6 +163,7 @@ pub struct ItemView {
     pub id: Option<String>,
     pub title: String,
     pub subtitle: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
     pub artwork_url: Option<String>,
     /// The `path` to browse into, for a container.
     pub container_path: Option<String>,
@@ -182,7 +198,26 @@ pub struct PresetView {
     pub item_id: Option<String>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
+    /// A path on the device itself; see [`crate::artwork`].
+    pub artwork_url: Option<String>,
     pub availability: Availability,
+}
+
+/// The presets, each with a picture: its own, or the logo of its source.
+pub async fn presets(device: &dyn Device, player: &dyn Player) -> PortResult<Vec<PresetView>> {
+    let mut presets = device.presets().await?;
+    let bare = |preset: &PresetView| preset.source_id.is_some() && preset.artwork_url.is_none();
+    if presets.iter().any(bare) {
+        // Without the player there are no logos, but still presets.
+        let sources = player.sources().await.unwrap_or_default();
+        for preset in presets.iter_mut().filter(|preset| bare(preset)) {
+            preset.artwork_url = sources
+                .iter()
+                .find(|source| Some(&source.id) == preset.source_id.as_ref())
+                .and_then(|source| source.artwork_url.clone());
+        }
+    }
+    Ok(presets)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -273,6 +308,7 @@ pub trait Device: Send + Sync + 'static {
     async fn night(&self) -> PortResult<NightView>;
     async fn set_night(&self, night: NightView) -> PortResult<()>;
     async fn presets(&self) -> PortResult<Vec<PresetView>>;
+    /// `artwork` is the original address of the picture, or empty.
     async fn assign_preset(
         &self,
         slot: u8,
@@ -280,8 +316,10 @@ pub trait Device: Send + Sync + 'static {
         item_id: &str,
         title: &str,
         subtitle: &str,
+        artwork: &str,
     ) -> PortResult<()>;
     async fn clear_preset(&self, slot: u8) -> PortResult<()>;
+    async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()>;
     async fn activate_preset(&self, slot: u8) -> PortResult<()>;
     async fn bluetooth(&self) -> PortResult<BluetoothView>;
     async fn open_bluetooth_pairing(&self) -> PortResult<()>;
@@ -376,6 +414,7 @@ pub mod fake {
                             item_id: None,
                             title: None,
                             subtitle: None,
+                            artwork_url: None,
                             availability: Availability::Empty,
                         })
                         .collect(),
@@ -465,6 +504,7 @@ pub mod fake {
             item_id: &str,
             title: &str,
             subtitle: &str,
+            artwork: &str,
         ) -> PortResult<()> {
             let mut presets = self.presets.lock().unwrap();
             let preset = presets
@@ -477,6 +517,7 @@ pub mod fake {
                 item_id: Some(item_id.into()),
                 title: non_empty(title),
                 subtitle: non_empty(subtitle),
+                artwork_url: crate::artwork::path(artwork),
                 availability: Availability::Available,
             };
             let _ = self.changed.send("presets");
@@ -493,8 +534,17 @@ pub mod fake {
                 item_id: None,
                 title: None,
                 subtitle: None,
+                artwork_url: None,
                 availability: Availability::Empty,
             };
+            Ok(())
+        }
+        async fn swap_presets(&self, slot: u8, other: u8) -> PortResult<()> {
+            let mut presets = self.presets.lock().unwrap();
+            presets.swap(usize::from(slot) - 1, usize::from(other) - 1);
+            for (slot, preset) in (1..).zip(presets.iter_mut()) {
+                preset.slot = slot;
+            }
             Ok(())
         }
         async fn activate_preset(&self, slot: u8) -> PortResult<()> {
@@ -664,10 +714,15 @@ pub mod fake {
                 .map(|id| SourceView {
                     id: (*id).into(),
                     name: id.to_uppercase(),
+                    icon: (*id == "bluetooth").then(|| (*id).into()),
+                    artwork_url: crate::artwork::logo_path(id),
                     active: active.as_deref() == Some(*id),
                     browsable: false,
                     searchable: false,
                     editable: false,
+                    can_next: *id == "bluetooth",
+                    can_previous: *id == "bluetooth",
+                    can_seek: false,
                     connected: true,
                 })
                 .collect())
