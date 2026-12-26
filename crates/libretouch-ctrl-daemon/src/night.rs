@@ -21,7 +21,7 @@ pub fn time_zone(name: &str) -> Option<TimeZone> {
 
 fn second_of_day(now: Timestamp, night: &NightMode) -> u32 {
     let time = now
-        .to_zoned(time_zone(&night.time_zone).unwrap_or(TimeZone::UTC))
+        .to_zoned_datetime(time_zone(&night.time_zone).unwrap_or(TimeZone::UTC))
         .time();
     [time.hour(), time.minute(), time.second()]
         .into_iter()
