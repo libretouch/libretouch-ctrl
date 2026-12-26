@@ -68,6 +68,8 @@ export interface Source {
   browsable: boolean;
   searchable: boolean;
   editable: boolean;
+  can_next: boolean;
+  can_previous: boolean;
   connected: boolean;
 }
 

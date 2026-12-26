@@ -120,7 +120,7 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `PATCH /api/v1/volume` | `{ level?, muted? }` |
 | `GET /api/v1/sound` | `{ bass: -9..0 }` |
 | `PATCH /api/v1/sound` | `{ bass }` |
-| `GET /api/v1/sources` | `[ { id, name, icon, artwork_url, active, connected, browsable, searchable, editable } ]` |
+| `GET /api/v1/sources` | `[ { id, name, icon, artwork_url, active, connected, browsable, searchable, editable, can_next, can_previous } ]`; the last two tell whether `next` and `previous` do anything, and can change while it plays |
 | `POST /api/v1/sources/{id}/activate` | 204 |
 | `GET /api/v1/sources/{id}/items?path=` | `[ item ]` |
 | `GET /api/v1/sources/{id}/search?q=&limit=` | `[ item ]` |

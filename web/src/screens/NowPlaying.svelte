@@ -63,13 +63,13 @@
       {/if}
     </div>
     <div class="row transport">
-      <button class="icon" aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}><Icon name="previous" /></button>
+      <button class={['icon', { absent: !source?.can_previous }]} aria-label="Previous" onclick={() => notice.run(() => api.transport('previous'))}><Icon name="previous" /></button>
       <button
         class="icon primary"
         aria-label={playing ? 'Pause' : 'Play'}
         onclick={() => notice.run(() => api.transport(playing ? 'pause' : 'play'))}
       ><Icon name={playing ? 'pause' : 'play'} /></button>
-      <button class="icon" aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
+      <button class={['icon', { absent: !source?.can_next }]} aria-label="Next" onclick={() => notice.run(() => api.transport('next'))}><Icon name="next" /></button>
     </div>
     {#if source && item}
       <button aria-expanded={choosing} onclick={() => (choosing = !choosing)}>
@@ -117,6 +117,11 @@
   .title {
     font-size: 1.3rem;
     margin: 0.2rem 0;
+  }
+
+  /* Keeps its place, so that the play button stays in the middle. */
+  .absent {
+    visibility: hidden;
   }
 
   .transport {

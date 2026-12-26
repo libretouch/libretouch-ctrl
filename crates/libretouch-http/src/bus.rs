@@ -679,6 +679,8 @@ impl Player for BataholaBus {
                 browsable: source.can(capability::BROWSE),
                 searchable: source.can(capability::SEARCH),
                 editable: source.can(capability::EDITABLE),
+                can_next: source.can(capability::NEXT),
+                can_previous: source.can(capability::PREVIOUS),
                 connected: !source.can(capability::DISCONNECTED),
                 name: source.display_name,
                 artwork_url: artwork::logo_path(&source.icon_name),

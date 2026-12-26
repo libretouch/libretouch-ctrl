@@ -187,6 +187,9 @@ async fn transport_seek_and_sources() {
     );
     let (_, sources) = h.call(Method::GET, "/api/v1/sources", None).await;
     assert_eq!(sources[1]["active"], true);
+    assert_eq!(sources[1]["can_next"], true);
+    assert_eq!(sources[0]["can_next"], false);
+    assert_eq!(sources[0]["can_previous"], false);
     assert_eq!(
         h.call(Method::POST, "/api/v1/sources/nope/activate", None)
             .await

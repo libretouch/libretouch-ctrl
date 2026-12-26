@@ -148,6 +148,10 @@ pub struct SourceView {
     pub searchable: bool,
     /// Whether it has a list the user can edit; see [`ItemView::writable`].
     pub editable: bool,
+    /// Whether there is a next track to go to. Can change while it plays, at
+    /// the end of a list.
+    pub can_next: bool,
+    pub can_previous: bool,
 }
 
 /// A browse or search result.
@@ -715,6 +719,8 @@ pub mod fake {
                     browsable: false,
                     searchable: false,
                     editable: false,
+                    can_next: *id == "bluetooth",
+                    can_previous: *id == "bluetooth",
                     connected: true,
                 })
                 .collect())
