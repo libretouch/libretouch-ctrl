@@ -169,6 +169,7 @@
   <p class="muted">
     {device?.product}{device?.variant ? ` (${device.variant})` : ''} · version {device?.version}
   </p>
+  <p class="muted"><a href="/licenses.txt" target="_blank">Third-party licences</a></p>
 </section>
 
 <section class="card">
@@ -214,5 +215,9 @@
 
   p {
     margin: 0;
+  }
+
+  a {
+    color: inherit;
   }
 </style>
