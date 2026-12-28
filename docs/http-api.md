@@ -59,6 +59,8 @@ system bus. Properties emit `PropertiesChanged`.
 | `ActivatePreset(y slot)` | method | |
 | `BluetoothPairing` | property `b`, read | whether the pairing window is open |
 | `OpenBluetoothPairing()` | method | opens the 60 s window, as the long press does |
+| `BluetoothDevices` | property `a(ssbb)`, read | the paired devices: address, name, connected, stays connected in standby |
+| `SetBluetoothStaysConnected(s address, b)` | method | whether a paired device stays connected in standby |
 | `Wifi` | property `(ssss)`, read | state, network name, IPv4 address, country |
 | `ScanWifi() -> a(sisb)` | method | networks in range and saved ones: name, signal in dBm, security, saved |
 | `JoinWifi(s ssid, s password, b hidden)` | method | joins and remembers a network; returns once connected |
@@ -132,8 +134,9 @@ not enabled. Unauthenticated endpoints are marked *open*.
 | `DELETE /api/v1/presets/{slot}` | 204 |
 | `POST /api/v1/presets/{slot}/activate` | 204 |
 | `POST /api/v1/presets/{slot}/swap` | `{ with: 1..6 }`; exchanges what the two slots have, either may be empty |
-| `GET /api/v1/bluetooth` | `{ pairing: bool }` |
+| `GET /api/v1/bluetooth` | `{ pairing: bool, devices: [{ address, name, connected, stay_connected }] }` |
 | `POST /api/v1/bluetooth/pairing` | 202; opens the pairing window |
+| `PATCH /api/v1/bluetooth/devices/{address}` | `{ stay_connected: bool }`: whether it stays connected in standby |
 | `GET`, `PATCH /api/v1/wifi` | `{ state, ssid, address, country }`; only `country` can be set |
 | `GET /api/v1/wifi/networks` | scans; `[ { ssid, signal, security, saved } ]` |
 | `POST /api/v1/wifi/connect` | `{ ssid, password?, hidden? }`; 204 once connected |

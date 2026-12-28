@@ -278,6 +278,12 @@ otherwise.
 Batahola's Bluetooth plugin registers no agent. It watches devices, maps their
 PipeWire nodes to sources, and connects to recent devices when one is chosen.
 
+Once the device is in standby, libretouch-ctrl disconnects the phones; they
+stay paired. A phone that is connected opens its audio stream for any sound,
+and the speaker cannot tell a notification from music, so it would wake. A
+setting per device (`SetBluetoothStaysConnected`) lets it stay connected, for
+those who want to wake the speaker by pressing play on the phone.
+
 ## Presets and settings
 
 A preset contains a Batahola source id, an opaque item id returned by that

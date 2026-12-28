@@ -143,6 +143,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/presets/{slot}/swap", post(swap_presets))
         .route("/api/v1/bluetooth", get(get_bluetooth))
         .route("/api/v1/bluetooth/pairing", post(open_pairing))
+        .route(
+            "/api/v1/bluetooth/devices/{address}",
+            axum::routing::patch(patch_bluetooth_device),
+        )
         .route("/api/v1/wifi", get(get_wifi).patch(patch_wifi))
         .route("/api/v1/wifi/networks", get(get_wifi_networks))
         .route(
@@ -659,6 +663,26 @@ async fn open_pairing(State(state): State<AppState>) -> Result<StatusCode, Probl
     Ok(StatusCode::ACCEPTED)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BluetoothDevicePatch {
+    stay_connected: Option<bool>,
+}
+
+async fn patch_bluetooth_device(
+    State(state): State<AppState>,
+    Path(address): Path<String>,
+    Body(patch): Body<BluetoothDevicePatch>,
+) -> Result<StatusCode, Problem> {
+    if let Some(stay) = patch.stay_connected {
+        state
+            .device
+            .set_bluetooth_stay_connected(&address, stay)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // --- wifi ---------------------------------------------------------------
 
 async fn get_wifi(State(state): State<AppState>) -> Result<Response, Problem> {
@@ -950,6 +974,7 @@ pub const ROUTES: &[&str] = &[
     "POST /api/v1/presets/{slot}/swap",
     "GET /api/v1/bluetooth",
     "POST /api/v1/bluetooth/pairing",
+    "PATCH /api/v1/bluetooth/devices/{address}",
     "GET /api/v1/wifi",
     "PATCH /api/v1/wifi",
     "GET /api/v1/wifi/networks",

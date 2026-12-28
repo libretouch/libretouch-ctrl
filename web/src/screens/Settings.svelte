@@ -113,6 +113,25 @@
     disabled={bluetooth?.pairing}
     onclick={() => notice.run(() => api.openBluetoothPairing())}
   >Pair a new device</button>
+  {#if bluetooth?.devices?.length}
+    <h3>Stay connected in standby</h3>
+    <p class="muted">Then pressing play on the phone wakes the speaker, but so can any
+      other sound, such as a notification. Other devices are disconnected when the
+      speaker goes to standby.</p>
+    {#each bluetooth.devices as phone (phone.address)}
+      <label class="row spread">
+        <span>{phone.name || phone.address}</span>
+        <input
+          type="checkbox"
+          checked={phone.stay_connected}
+          onchange={(event) => {
+            const stay = event.currentTarget.checked;
+            void notice.run(() => api.setBluetoothStays(phone.address, stay));
+          }}
+        />
+      </label>
+    {/each}
+  {/if}
 </section>
 
 <NightCard />
@@ -173,6 +192,17 @@
 </section>
 
 <style>
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  input[type='checkbox'] {
+    width: 1.4rem;
+    height: 1.4rem;
+    accent-color: var(--accent);
+  }
+
   .after {
     width: auto;
   }

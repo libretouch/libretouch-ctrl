@@ -41,6 +41,8 @@ pub enum Event {
     BluetoothPairingWindowClosed {
         operation: OperationId,
     },
+    /// The paired devices, whenever they or their connections change.
+    BluetoothDevices(Vec<crate::BluetoothDevice>),
     WifiSetupChanged {
         operation: OperationId,
         view: WifiSetupView,

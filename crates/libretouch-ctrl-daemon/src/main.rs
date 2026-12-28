@@ -155,6 +155,7 @@ async fn main() -> Result<()> {
                         device_name: document.device_name,
                         standby_after: document.standby_after,
                         night: document.night,
+                        bluetooth_stays: document.bluetooth_stays,
                     },
                 )))
                 .await?;

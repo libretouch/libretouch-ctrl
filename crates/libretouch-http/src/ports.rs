@@ -220,9 +220,20 @@ pub async fn presets(device: &dyn Device, player: &dyn Player) -> PortResult<Vec
     Ok(presets)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BluetoothView {
     pub pairing: bool,
+    pub devices: Vec<BluetoothDeviceView>,
+}
+
+/// A paired device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BluetoothDeviceView {
+    pub address: String,
+    pub name: String,
+    pub connected: bool,
+    /// Whether it stays connected in standby.
+    pub stay_connected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -323,6 +334,7 @@ pub trait Device: Send + Sync + 'static {
     async fn activate_preset(&self, slot: u8) -> PortResult<()>;
     async fn bluetooth(&self) -> PortResult<BluetoothView>;
     async fn open_bluetooth_pairing(&self) -> PortResult<()>;
+    async fn set_bluetooth_stay_connected(&self, address: &str, stay: bool) -> PortResult<()>;
     async fn wifi(&self) -> PortResult<WifiView>;
     async fn wifi_networks(&self) -> PortResult<Vec<WifiNetworkView>>;
     /// Returns once connected, or with the reason it did not work.
@@ -381,6 +393,7 @@ pub mod fake {
         pub night: Mutex<NightView>,
         pub presets: Mutex<Vec<PresetView>>,
         pub pairing: Mutex<bool>,
+        pub phone_stays: Mutex<bool>,
         pub wifi: Mutex<WifiView>,
         /// Confirmations requested, `(id, name, code)`.
         pub requested: Mutex<Vec<(String, String, String)>>,
@@ -420,6 +433,7 @@ pub mod fake {
                         .collect(),
                 ),
                 pairing: Mutex::new(false),
+                phone_stays: Mutex::new(false),
                 wifi: Mutex::new(WifiView {
                     state: WifiState::Disconnected,
                     ssid: None,
@@ -557,6 +571,12 @@ pub mod fake {
         async fn bluetooth(&self) -> PortResult<BluetoothView> {
             Ok(BluetoothView {
                 pairing: *self.pairing.lock().unwrap(),
+                devices: vec![BluetoothDeviceView {
+                    address: "AA:BB:CC:DD:EE:FF".into(),
+                    name: "Phone".into(),
+                    connected: true,
+                    stay_connected: *self.phone_stays.lock().unwrap(),
+                }],
             })
         }
         async fn wifi(&self) -> PortResult<WifiView> {
@@ -595,6 +615,14 @@ pub mod fake {
 
         async fn set_wifi_country(&self, country: &str) -> PortResult<()> {
             self.wifi.lock().unwrap().country = Some(country.into());
+            Ok(())
+        }
+
+        async fn set_bluetooth_stay_connected(&self, address: &str, stay: bool) -> PortResult<()> {
+            if address != "AA:BB:CC:DD:EE:FF" {
+                return Err(PortError::Invalid("this device is not paired".into()));
+            }
+            *self.phone_stays.lock().unwrap() = stay;
             Ok(())
         }
 

@@ -43,6 +43,11 @@ pub enum Command {
     /// Seconds without playback before standby; zero for never.
     SetStandbyAfter(u32),
     SetNightMode(crate::NightMode),
+    /// Whether the paired device at `address` stays connected in standby.
+    SetBluetoothStays {
+        address: String,
+        stays: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

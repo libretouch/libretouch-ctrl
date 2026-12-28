@@ -96,8 +96,16 @@ export interface Preset {
   availability: Availability;
 }
 
+export interface BluetoothDevice {
+  address: string;
+  name: string;
+  connected: boolean;
+  stay_connected: boolean;
+}
+
 export interface Bluetooth {
   pairing: boolean;
+  devices: BluetoothDevice[];
 }
 
 export interface Wifi {

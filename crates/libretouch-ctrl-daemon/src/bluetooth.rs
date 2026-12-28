@@ -3,7 +3,8 @@
 //! Batahola owns Bluetooth audio. This adapter owns the appliance policy:
 //! BlueZ is pairable and discoverable only during the physical-button window,
 //! passkeys go through the serialized display state, and Bluetooth LEDs show
-//! pairing (blink) or a connected phone (solid).
+//! pairing (blink) or a connected phone (solid). It also disconnects phones when
+//! the device goes to standby.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use libretouch_ctrl_core::{
-    AdapterStatus, EffectError, Event, OperationId, PairingCode, Subsystem,
+    AdapterStatus, BluetoothDevice, EffectError, Event, OperationId, PairingCode, Subsystem,
 };
 use zbus::fdo;
 use zbus::{Connection, interface};
@@ -56,6 +57,7 @@ trait Adapter {
 trait Device {
     #[zbus(property)]
     fn set_trusted(&self, trusted: bool) -> zbus::Result<()>;
+    fn disconnect(&self) -> zbus::Result<()>;
 }
 
 /// The adapter's alias until a device name is set.
@@ -430,11 +432,12 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .build()
         .await?;
     // Seed the connected set once, then follow it by signal. See
-    // `ConnectedDevices` for why this is not a poll.
+    // `KnownDevices` for why this is not a poll.
     let connected_devices = seed_connected(&object_manager).await;
     tokio::spawn(watch_connected(
         connection.clone(),
         Arc::clone(&connected_devices),
+        coordinator.clone(),
     ));
 
     let adapter_path = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
@@ -507,6 +510,38 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
     }
 }
 
+/// Disconnect the devices at `addresses`. They stay paired and may come back.
+pub async fn disconnect(addresses: Vec<String>) {
+    let adapter = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
+    let connection = match Connection::system().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::warn!(%error, "could not disconnect Bluetooth devices");
+            return;
+        }
+    };
+    for address in addresses {
+        let result = async {
+            DeviceProxy::builder(&connection)
+                .path(device_path(&adapter, &address))
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .await?
+                .disconnect()
+                .await
+        }
+        .await;
+        match result {
+            Ok(()) => tracing::info!("Bluetooth device disconnected for standby"),
+            Err(error) => tracing::warn!(%error, "could not disconnect a Bluetooth device"),
+        }
+    }
+}
+
+fn device_path(adapter: &OwnedObjectPath, address: &str) -> String {
+    format!("{}/dev_{}", adapter.as_str(), address.replace(':', "_"))
+}
+
 fn selected_adapter_path(path: &Path) -> OwnedObjectPath {
     adapter_path_from(std::fs::read_to_string(path).ok().as_deref())
 }
@@ -536,8 +571,8 @@ async fn set_pairing_properties(adapter: &AdapterProxy<'_>, enabled: bool) -> zb
 /// before any signal arrives.
 async fn seed_connected(
     object_manager: &zbus::fdo::ObjectManagerProxy<'_>,
-) -> Arc<Mutex<ConnectedDevices>> {
-    let connected = Arc::new(Mutex::new(ConnectedDevices::default()));
+) -> Arc<Mutex<KnownDevices>> {
+    let connected = Arc::new(Mutex::new(KnownDevices::default()));
     match object_manager.get_managed_objects().await {
         Ok(objects) => {
             let mut devices = connected
@@ -561,15 +596,20 @@ async fn seed_connected(
 /// Three signals matter: a device object arriving or leaving, and `Connected`
 /// flipping on one that is already known. Anything else BlueZ emits — and it
 /// emits a great deal while scanning — is ignored without a round trip.
-async fn watch_connected(connection: Connection, devices: Arc<Mutex<ConnectedDevices>>) {
-    if let Err(error) = watch_connected_inner(&connection, &devices).await {
+async fn watch_connected(
+    connection: Connection,
+    devices: Arc<Mutex<KnownDevices>>,
+    coordinator: CoordinatorHandle,
+) {
+    if let Err(error) = watch_connected_inner(&connection, &devices, &coordinator).await {
         tracing::warn!(%error, "Bluetooth device watch ended; LED may go stale");
     }
 }
 
 async fn watch_connected_inner(
     connection: &Connection,
-    devices: &Arc<Mutex<ConnectedDevices>>,
+    devices: &Arc<Mutex<KnownDevices>>,
+    coordinator: &CoordinatorHandle,
 ) -> zbus::Result<()> {
     let object_manager = zbus::fdo::ObjectManagerProxy::builder(connection)
         .destination(BLUEZ_SERVICE)
@@ -590,7 +630,18 @@ async fn watch_connected_inner(
         .build()?;
     let mut properties = zbus::MessageStream::for_match_rule(rule, connection, None).await?;
 
+    let mut reported = None;
     loop {
+        let paired = devices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .paired();
+        if reported.as_ref() != Some(&paired) {
+            let _ = coordinator
+                .send(Event::BluetoothDevices(paired.clone()))
+                .await;
+            reported = Some(paired);
+        }
         tokio::select! {
             signal = added.next() => {
                 let Some(signal) = signal else { return Ok(()) };
@@ -630,7 +681,7 @@ async fn watch_connected_inner(
     }
 }
 
-/// Borrowed `InterfacesAdded` payload to the owned shape `ConnectedDevices`
+/// Borrowed `InterfacesAdded` payload to the owned shape `KnownDevices`
 /// folds over.
 fn to_owned_interfaces(
     interfaces: &HashMap<zbus::names::InterfaceName<'_>, HashMap<&str, zbus::Variant<'_>>>,
@@ -652,32 +703,55 @@ fn to_owned_interfaces(
         .collect()
 }
 
-/// Which BlueZ devices are currently connected, maintained from signals.
+/// The devices BlueZ knows, maintained from signals.
 ///
-/// The LED only needs one bit — is any phone connected — but asking BlueZ for
-/// it means `GetManagedObjects`, which walks its entire object tree. Doing
-/// that on a timer put a steady load on bluetoothd, which is single-threaded
-/// and is also servicing the A2DP stream this device is playing. So the set
-/// is seeded once and then followed by signal.
+/// Asking BlueZ means `GetManagedObjects`, which walks its entire object tree.
+/// Doing that on a timer put a steady load on bluetoothd, which is
+/// single-threaded and is also servicing the A2DP stream this device is
+/// playing. So the set is seeded once and then followed by signal.
 ///
 /// Kept as plain paths over plain maps so the folding logic is testable
 /// without a bus.
 #[derive(Debug, Default)]
-struct ConnectedDevices {
-    paths: std::collections::HashSet<String>,
+struct KnownDevices {
+    devices: HashMap<String, KnownDevice>,
 }
 
-/// `Connected` out of a `Device1` property map, if present and a boolean.
-fn connected_flag(properties: &HashMap<String, OwnedVariant>) -> Option<bool> {
-    properties
-        .get("Connected")
-        .and_then(|value| value.try_clone().ok())
-        .and_then(|value| bool::try_from(value).ok())
+#[derive(Debug, Default)]
+struct KnownDevice {
+    address: String,
+    name: String,
+    paired: bool,
+    connected: bool,
 }
 
-impl ConnectedDevices {
+fn property<T: TryFrom<OwnedVariant>>(
+    properties: &HashMap<String, OwnedVariant>,
+    name: &str,
+) -> Option<T> {
+    T::try_from(properties.get(name)?.try_clone().ok()?).ok()
+}
+
+impl KnownDevices {
+    /// Whether any device is connected, for the LED.
     fn any(&self) -> bool {
-        !self.paths.is_empty()
+        self.devices.values().any(|device| device.connected)
+    }
+
+    /// The paired devices, in an order that does not change by itself.
+    fn paired(&self) -> Vec<BluetoothDevice> {
+        let mut paired: Vec<_> = self
+            .devices
+            .values()
+            .filter(|device| device.paired && !device.address.is_empty())
+            .map(|device| BluetoothDevice {
+                address: device.address.clone(),
+                name: device.name.clone(),
+                connected: device.connected,
+            })
+            .collect();
+        paired.sort_by(|a, b| (&a.name, &a.address).cmp(&(&b.name, &b.address)));
+        paired
     }
 
     /// Fold in one object's interfaces, as delivered by `GetManagedObjects`
@@ -687,35 +761,37 @@ impl ConnectedDevices {
         path: &str,
         interfaces: &HashMap<String, HashMap<String, OwnedVariant>>,
     ) {
-        let Some(properties) = interfaces.get(DEVICE_INTERFACE) else {
-            return;
-        };
-        self.set(path, connected_flag(properties).unwrap_or(false));
+        if let Some(properties) = interfaces.get(DEVICE_INTERFACE) {
+            self.devices.remove(path);
+            self.apply_properties(path, properties);
+        }
     }
 
     /// Fold in a `PropertiesChanged` delta for `Device1`.
     ///
-    /// A delta that does not mention `Connected` leaves the set alone: BlueZ
-    /// emits these constantly for RSSI and friends while scanning, and
-    /// treating an absent key as `false` would drop a connected phone from
-    /// the set and turn the LED off underneath it.
+    /// What a delta does not mention stays as it is: BlueZ emits these
+    /// constantly for RSSI and friends while scanning, and treating an absent
+    /// `Connected` as `false` would drop a connected phone and turn the LED
+    /// off underneath it.
     fn apply_properties(&mut self, path: &str, changed: &HashMap<String, OwnedVariant>) {
-        if let Some(connected) = connected_flag(changed) {
-            self.set(path, connected);
+        let device = self.devices.entry(path.to_owned()).or_default();
+        if let Some(address) = property(changed, "Address") {
+            device.address = address;
+        }
+        if let Some(name) = property(changed, "Alias") {
+            device.name = name;
+        }
+        if let Some(paired) = property(changed, "Paired") {
+            device.paired = paired;
+        }
+        if let Some(connected) = property(changed, "Connected") {
+            device.connected = connected;
         }
     }
 
     fn remove_object(&mut self, path: &str, interfaces: &[String]) {
         if interfaces.iter().any(|name| name == DEVICE_INTERFACE) {
-            self.paths.remove(path);
-        }
-    }
-
-    fn set(&mut self, path: &str, connected: bool) {
-        if connected {
-            self.paths.insert(path.to_owned());
-        } else {
-            self.paths.remove(path);
+            self.devices.remove(path);
         }
     }
 }
@@ -811,20 +887,20 @@ mod tests {
 
     #[test]
     fn a_connected_device_is_tracked_and_a_disconnected_one_is_not() {
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         devices.add_object("/org/bluez/hci0/dev_AA", &device(true));
         assert!(devices.any());
 
         devices.add_object("/org/bluez/hci0/dev_BB", &device(false));
         assert!(devices.any(), "the first device is still connected");
 
-        devices.set("/org/bluez/hci0/dev_AA", false);
+        devices.add_object("/org/bluez/hci0/dev_AA", &device(false));
         assert!(!devices.any());
     }
 
     #[test]
     fn connecting_and_disconnecting_by_property_delta_is_followed() {
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         let path = "/org/bluez/hci0/dev_AA";
 
         let mut delta = HashMap::new();
@@ -843,7 +919,7 @@ mod tests {
         // BlueZ emits these constantly while scanning. Treating an absent
         // key as false would drop a connected phone and blank the LED
         // underneath it.
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
 
@@ -859,7 +935,7 @@ mod tests {
 
     #[test]
     fn removing_the_device_interface_drops_it() {
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
 
@@ -875,7 +951,7 @@ mod tests {
 
     #[test]
     fn an_object_without_a_device_interface_is_ignored() {
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         let mut interfaces = HashMap::new();
         interfaces.insert("org.bluez.Adapter1".to_owned(), HashMap::new());
         devices.add_object("/org/bluez/hci0", &interfaces);
@@ -884,12 +960,34 @@ mod tests {
 
     #[test]
     fn the_same_device_arriving_twice_is_counted_once() {
-        let mut devices = ConnectedDevices::default();
+        let mut devices = KnownDevices::default();
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
         devices.add_object(path, &device(true));
-        devices.set(path, false);
+        devices.add_object(path, &device(false));
         assert!(!devices.any());
+    }
+
+    #[test]
+    fn only_paired_devices_are_listed_and_followed_by_delta() {
+        let mut devices = KnownDevices::default();
+        let path = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
+        devices.add_object(path, &device(true));
+        assert!(devices.paired().is_empty(), "seen, but not paired");
+
+        let delta = HashMap::from([
+            ("Paired".to_owned(), value(true)),
+            ("Alias".to_owned(), value("Phone")),
+        ]);
+        devices.apply_properties(path, &delta);
+        let phone = BluetoothDevice {
+            address: "AA:BB:CC:DD:EE:FF".into(),
+            name: "Phone".into(),
+            connected: true,
+        };
+        let adapter = adapter_path_from(None);
+        assert_eq!(device_path(&adapter, &phone.address), path);
+        assert_eq!(devices.paired(), [phone]);
     }
 
     #[test]

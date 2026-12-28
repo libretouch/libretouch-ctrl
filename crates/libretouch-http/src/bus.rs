@@ -18,10 +18,10 @@ use zbus::{Connection, Variant};
 use crate::artwork;
 use crate::batahola::{self, capability};
 use crate::ports::{
-    API_VERSION, Availability, BluetoothView, Device, DeviceView, ItemEdit, ItemView, Mode,
-    NightView, Outcome, PlaybackStatus, PlaybackView, Player, PortError, PortResult, PowerView,
-    PresetView, SoundView, SourceView, TrackView, Transport, VolumeView, WifiNetworkView,
-    WifiState, WifiView,
+    API_VERSION, Availability, BluetoothDeviceView, BluetoothView, Device, DeviceView, ItemEdit,
+    ItemView, Mode, NightView, Outcome, PlaybackStatus, PlaybackView, Player, PortError,
+    PortResult, PowerView, PresetView, SoundView, SourceView, TrackView, Transport, VolumeView,
+    WifiNetworkView, WifiState, WifiView,
 };
 
 /// Map a D-Bus failure onto what the API reports. By value, to fit
@@ -144,7 +144,7 @@ fn ctrl_resources(property: &str) -> &'static [&'static str] {
         "NightMode" => &["night"],
         "DeviceName" | "HasDisplay" => &["device"],
         "Presets" => &["presets"],
-        "BluetoothPairing" => &["bluetooth"],
+        "BluetoothPairing" | "BluetoothDevices" => &["bluetooth"],
         "Wifi" => &["wifi"],
         _ => &[],
     }
@@ -341,7 +341,27 @@ impl Device for CtrlBus {
     async fn bluetooth(&self) -> PortResult<BluetoothView> {
         Ok(BluetoothView {
             pairing: self.proxy.bluetooth_pairing().await.map_err(port_error)?,
+            devices: self
+                .proxy
+                .bluetooth_devices()
+                .await
+                .map_err(port_error)?
+                .into_iter()
+                .map(|device| BluetoothDeviceView {
+                    address: device.address,
+                    name: device.name,
+                    connected: device.connected,
+                    stay_connected: device.stays_connected,
+                })
+                .collect(),
         })
+    }
+
+    async fn set_bluetooth_stay_connected(&self, address: &str, stay: bool) -> PortResult<()> {
+        self.proxy
+            .set_bluetooth_stays_connected(address, stay)
+            .await
+            .map_err(port_error)
     }
 
     async fn wifi(&self) -> PortResult<WifiView> {

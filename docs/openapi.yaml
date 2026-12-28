@@ -426,6 +426,23 @@ paths:
         "202": { description: Opened }
         default: { $ref: "#/components/responses/Problem" }
 
+  /bluetooth/devices/{address}:
+    parameters:
+      - { name: address, in: path, required: true, schema: { type: string } }
+    patch:
+      summary: Change a paired device's settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stay_connected: { type: boolean, description: "Whether it stays connected in standby, so that it can wake the speaker" }
+      responses:
+        "204": { description: Changed }
+        default: { $ref: "#/components/responses/Problem" }
+
   /wifi:
     get:
       summary: The Wi-Fi connection
@@ -797,9 +814,20 @@ components:
         availability: { type: string, enum: [available, unavailable, empty] }
     Bluetooth:
       type: object
-      required: [pairing]
+      required: [pairing, devices]
       properties:
         pairing: { type: boolean }
+        devices:
+          type: array
+          description: The paired devices
+          items:
+            type: object
+            required: [address, name, connected, stay_connected]
+            properties:
+              address: { type: string }
+              name: { type: string }
+              connected: { type: boolean }
+              stay_connected: { type: boolean, description: "Whether it stays connected in standby; false until set" }
     Client:
       type: object
       required: [id, name, kind, created, current]
