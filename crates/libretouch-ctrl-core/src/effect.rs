@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,9 @@ pub struct PersistentState {
     pub standby_after: Option<u32>,
     #[serde(default)]
     pub night: crate::NightMode,
+    /// Addresses of the Bluetooth devices that stay connected in standby.
+    #[serde(default)]
+    pub bluetooth_stays: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +66,8 @@ pub enum Effect {
     CloseBluetoothPairing {
         operation: OperationId,
     },
+    /// Disconnect the devices at these addresses; they stay paired.
+    DisconnectBluetooth(Vec<String>),
     /// Start setting up Wi-Fi by `method`, ending any other setup.
     StartWifiSetup {
         operation: OperationId,

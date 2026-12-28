@@ -53,6 +53,7 @@ impl EffectDispatcher for NoopPorts {
             | Effect::Persist(_)
             | Effect::OpenBluetoothPairing { .. }
             | Effect::CloseBluetoothPairing { .. }
+            | Effect::DisconnectBluetooth(_)
             | Effect::StartWifiSetup { .. }
             | Effect::StopWifiSetup { .. }
             | Effect::ConfirmationResolved { .. }
@@ -162,6 +163,12 @@ impl EffectDispatcher for Ports {
             Effect::CloseBluetoothPairing { operation } => {
                 if let Some(bluetooth) = &self.bluetooth {
                     bluetooth.close_pairing(operation).await;
+                }
+                Vec::new()
+            }
+            Effect::DisconnectBluetooth(addresses) => {
+                if self.bluetooth.is_some() {
+                    tokio::spawn(crate::bluetooth::disconnect(addresses));
                 }
                 Vec::new()
             }

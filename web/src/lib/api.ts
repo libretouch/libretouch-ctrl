@@ -131,6 +131,10 @@ export class Api {
   swapPresets = (slot: number, other: number) =>
     this.request<void>('POST', `/presets/${slot}/swap`, { with: other });
   openBluetoothPairing = () => this.request<void>('POST', '/bluetooth/pairing');
+  setBluetoothStays = (address: string, stay_connected: boolean) =>
+    this.request<void>('PATCH', `/bluetooth/devices/${encodeURIComponent(address)}`, {
+      stay_connected,
+    });
   wifiNetworks = () => this.request<WifiNetwork[]>('GET', '/wifi/networks');
   joinWifi = (ssid: string, password: string, hidden: boolean) =>
     this.request<void>('POST', '/wifi/connect', { ssid, password, hidden });

@@ -50,6 +50,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             if persistent.night.is_valid() {
                 state.night = persistent.night;
             }
+            state.bluetooth_stays = persistent.bluetooth_stays;
             restart_idle(&mut state, &mut effects);
             if let Some(name) = &state.device_name {
                 effects.push(Effect::ApplyDeviceName(name.clone()));
@@ -79,6 +80,9 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
                 state.bluetooth_pairing_window = None;
                 state.bluetooth_pairing = None;
             }
+        }
+        Event::BluetoothDevices(devices) => {
+            state.bluetooth_devices = devices;
         }
         Event::WifiSetupChanged { operation, view } => {
             if let Some(session) = &mut state.wifi_setup
@@ -329,6 +333,7 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
     }
     reconcile_idle(&mut state, policy, &mut effects);
     follow_night(&before, &state, &mut effects);
+    leave_phones(&before, &state, &mut effects);
     if !externally_equal(&before, &state) {
         state.revision = before.revision.wrapping_add(1);
         if !effects.contains(&Effect::Render) {
@@ -447,7 +452,8 @@ fn handle_command(
         | Command::CancelConfirmation { .. }
         | Command::SetDeviceName(_)
         | Command::SetStandbyAfter(_)
-        | Command::SetNightMode(_)) => {
+        | Command::SetNightMode(_)
+        | Command::SetBluetoothStays { .. }) => {
             handle_bus_command(state, command, origin, policy, effects);
         }
         // Nothing modal to cancel; an empty source names nothing.
@@ -513,6 +519,26 @@ fn handle_bus_command(
             state.night = night;
             effects.push(persist(state));
         }
+        Command::SetBluetoothStays { address, stays }
+            if state.bluetooth_stays.contains(&address) != stays
+                && state.bluetooth_devices.iter().any(|d| d.address == address) =>
+        {
+            // Devices that are no longer paired go with this.
+            state.bluetooth_stays = state
+                .bluetooth_devices
+                .iter()
+                .map(|device| &device.address)
+                .filter(|known| {
+                    if **known == address {
+                        stays
+                    } else {
+                        state.bluetooth_stays.contains(*known)
+                    }
+                })
+                .cloned()
+                .collect();
+            effects.push(persist(state));
+        }
         _ => {}
     }
 }
@@ -572,6 +598,7 @@ fn persist(state: &DeviceState) -> Effect {
         device_name: state.device_name.clone(),
         standby_after: state.standby_after,
         night: state.night.clone(),
+        bluetooth_stays: state.bluetooth_stays.clone(),
     })
 }
 
@@ -856,6 +883,28 @@ fn follow_night(before: &DeviceState, state: &DeviceState, effects: &mut Vec<Eff
     }
 }
 
+/// Disconnect the phones once the device is in standby, or any sound of a
+/// phone, such as a notification, would wake it again. Not earlier: until the
+/// fade is over they still play. Those that someone wants to wake the device
+/// with stay.
+fn leave_phones(before: &DeviceState, state: &DeviceState, effects: &mut Vec<Effect>) {
+    if before.operating_mode == OperatingMode::Standby
+        || state.operating_mode != OperatingMode::Standby
+        || state.shutting_down
+    {
+        return;
+    }
+    let leaving: Vec<String> = state
+        .bluetooth_devices
+        .iter()
+        .filter(|device| device.connected && !state.bluetooth_stays.contains(&device.address))
+        .map(|device| device.address.clone())
+        .collect();
+    if !leaving.is_empty() {
+        effects.push(Effect::DisconnectBluetooth(leaving));
+    }
+}
+
 fn cancel_idle(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     state.idle_generation = state.idle_generation.wrapping_add(1);
     state.idle_armed = false;
@@ -878,6 +927,8 @@ fn externally_equal(left: &DeviceState, right: &DeviceState) -> bool {
         && left.confirmation == right.confirmation
         && left.bluetooth_pairing == right.bluetooth_pairing
         && left.bluetooth_pairing_window == right.bluetooth_pairing_window
+        && left.bluetooth_devices == right.bluetooth_devices
+        && left.bluetooth_stays == right.bluetooth_stays
         && left.wifi_setup == right.wifi_setup
         && left.degraded == right.degraded
 }

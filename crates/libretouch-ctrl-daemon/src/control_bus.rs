@@ -7,7 +7,9 @@
 
 use std::time::Duration;
 
-use libretouch_control_ipc::{PresetEntry, WifiNetwork, WifiStatus, mode, outcome};
+use libretouch_control_ipc::{
+    BluetoothDevice, PresetEntry, WifiNetwork, WifiStatus, mode, outcome,
+};
 use libretouch_ctrl_core::{
     Command, CommandOrigin, ConfirmationOutcome, DeviceState, DisplayState, NightMode,
     OperatingMode, PairingCode, Preset, PresetSlot,
@@ -153,6 +155,19 @@ fn presets_of(state: &DeviceState) -> Vec<PresetEntry> {
                 }
                 .into(),
             },
+        })
+        .collect()
+}
+
+fn bluetooth_devices(state: &DeviceState) -> Vec<BluetoothDevice> {
+    state
+        .bluetooth_devices
+        .iter()
+        .map(|device| BluetoothDevice {
+            address: device.address.clone(),
+            name: device.name.clone(),
+            connected: device.connected,
+            stays_connected: state.bluetooth_stays.contains(&device.address),
         })
         .collect()
 }
@@ -342,6 +357,24 @@ impl ControlService {
     }
 
     #[zbus(property)]
+    async fn bluetooth_devices(&self) -> Vec<BluetoothDevice> {
+        bluetooth_devices(&self.state())
+    }
+
+    async fn set_bluetooth_stays_connected(&self, address: String, stays: bool) -> fdo::Result<()> {
+        if !self
+            .state()
+            .bluetooth_devices
+            .iter()
+            .any(|device| device.address == address)
+        {
+            return Err(fdo::Error::InvalidArgs("this device is not paired".into()));
+        }
+        self.command(Command::SetBluetoothStays { address, stays })
+            .await
+    }
+
+    #[zbus(property)]
     async fn wifi(&self) -> WifiStatus {
         self.wifi.status().borrow().clone()
     }
@@ -504,6 +537,9 @@ pub async fn serve(
         }
         if bluetooth_pairing(&current) != bluetooth_pairing(&previous) {
             let _ = service.bluetooth_pairing_changed(emitter).await;
+        }
+        if bluetooth_devices(&current) != bluetooth_devices(&previous) {
+            let _ = service.bluetooth_devices_changed(emitter).await;
         }
         if has_display(&current) != has_display(&previous) {
             let _ = service.has_display_changed(emitter).await;

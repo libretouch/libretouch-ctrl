@@ -463,6 +463,22 @@ async fn power_name_and_bluetooth() {
     );
     let (_, body) = h.call(Method::GET, "/api/v1/bluetooth", None).await;
     assert_eq!(body["pairing"], true);
+    assert_eq!(body["devices"][0]["stay_connected"], false);
+    for (address, expected) in [
+        ("AA:BB:CC:DD:EE:FF", StatusCode::NO_CONTENT),
+        ("11:22:33:44:55:66", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let (status, _) = h
+            .call(
+                Method::PATCH,
+                &format!("/api/v1/bluetooth/devices/{address}"),
+                Some(json!({"stay_connected": true})),
+            )
+            .await;
+        assert_eq!(status, expected);
+    }
+    let (_, body) = h.call(Method::GET, "/api/v1/bluetooth", None).await;
+    assert_eq!(body["devices"][0]["stay_connected"], true);
 }
 
 #[tokio::test]

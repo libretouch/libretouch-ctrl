@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -52,6 +53,9 @@ pub struct StateDocument {
     pub standby_after: Option<u32>,
     #[serde(default)]
     pub night: NightMode,
+    /// Left out while empty: a version from before it refuses the file.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub bluetooth_stays: BTreeSet<String>,
     pub api_clients: Vec<ApiClientRecord>,
 }
 
@@ -63,6 +67,7 @@ impl Default for StateDocument {
             device_name: None,
             standby_after: None,
             night: NightMode::default(),
+            bluetooth_stays: BTreeSet::new(),
             api_clients: Vec::new(),
         }
     }
@@ -118,6 +123,7 @@ impl PersistenceHandle {
                         candidate.device_name = state.device_name;
                         candidate.standby_after = state.standby_after;
                         candidate.night = state.night;
+                        candidate.bluetooth_stays = state.bluetooth_stays;
                         dirty = true;
                     }
                     Request::Flush(reply) => replies.push(reply),
@@ -130,6 +136,7 @@ impl PersistenceHandle {
                             candidate.device_name = state.device_name;
                             candidate.standby_after = state.standby_after;
                             candidate.night = state.night;
+                            candidate.bluetooth_stays = state.bluetooth_stays;
                             dirty = true;
                         }
                         Request::Flush(reply) => replies.push(reply),
@@ -435,6 +442,7 @@ mod tests {
                     device_name: None,
                     standby_after: Some(1800),
                     night: NightMode::default(),
+                    bluetooth_stays: BTreeSet::new(),
                 })
                 .await
                 .unwrap();

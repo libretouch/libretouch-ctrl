@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use libretouch_ctrl_core::{
-    AdapterStatus, AmplifierState, BataholaCommand, Command, CommandOrigin, DegradedReason,
-    DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode, OperationId,
-    PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause,
+    AdapterStatus, AmplifierState, BataholaCommand, BluetoothDevice, Command, CommandOrigin,
+    DegradedReason, DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode,
+    OperationId, PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause,
     WifiSetupMethod, WifiSetupView, reduce,
 };
 
@@ -1529,4 +1529,64 @@ fn the_night_sets_the_maximum_volume_whenever_batahola_needs_to_know() {
     };
     let bad = command(back.state, Command::SetNightMode(bad), CommandOrigin::Bus);
     assert_eq!(bad.state.night, night);
+}
+
+#[test]
+fn standby_disconnects_the_phones_that_are_not_to_stay() {
+    let phone = |address: &str, connected| BluetoothDevice {
+        address: address.into(),
+        name: "Phone".into(),
+        connected,
+    };
+    let mut state = active(PlaybackStatus::Playing);
+    state.bluetooth_devices = vec![phone("A", true), phone("B", true), phone("C", false)];
+    let stays = |address: &str, stays| Command::SetBluetoothStays {
+        address: address.into(),
+        stays,
+    };
+
+    let unknown = command(state.clone(), stays("D", true), CommandOrigin::Bus);
+    assert!(unknown.state.bluetooth_stays.is_empty());
+    let result = command(state, stays("B", true), CommandOrigin::Bus);
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Persist(p) if p.bluetooth_stays.contains("B")))
+    );
+
+    let result = command(result.state, Command::SetActive(false), CommandOrigin::Bus);
+    let operation = operation(&result.state);
+    let disconnects = |effects: &[Effect]| {
+        effects.iter().find_map(|effect| match effect {
+            Effect::DisconnectBluetooth(addresses) => Some(addresses.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(disconnects(&result.effects), None, "still fading out");
+    let mut state = result.state;
+    state.pending_amplifier = Some((operation, true));
+    let result = reduce(
+        state,
+        Event::AmplifierSet {
+            operation,
+            standby: true,
+            result: Ok(()),
+        },
+        policy(),
+    );
+    assert_eq!(result.state.operating_mode, OperatingMode::Standby);
+    assert_eq!(disconnects(&result.effects), Some(vec!["A".to_owned()]));
+
+    // One that connects in standby is not sent away again.
+    let result = reduce(
+        result.state,
+        Event::BluetoothDevices(vec![phone("A", true)]),
+        policy(),
+    );
+    assert_eq!(disconnects(&result.effects), None);
+
+    let result = command(result.state, stays("A", true), CommandOrigin::Bus);
+    let result = command(result.state, stays("A", false), CommandOrigin::Bus);
+    assert!(result.state.bluetooth_stays.is_empty());
 }

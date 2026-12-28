@@ -90,6 +90,17 @@ pub struct NightMode {
     pub time_zone: String,
 }
 
+/// A paired Bluetooth device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type, Variant, OwnedVariant)]
+pub struct BluetoothDevice {
+    /// Such as `AA:BB:CC:DD:EE:FF`.
+    pub address: String,
+    pub name: String,
+    pub connected: bool,
+    /// Whether it stays connected when the speaker goes to standby.
+    pub stays_connected: bool,
+}
+
 /// One preset slot as the `Presets` property carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PresetEntry {
@@ -173,6 +184,12 @@ pub trait Control {
     fn bluetooth_pairing(&self) -> zbus::Result<bool>;
     /// Open the 60-second Bluetooth pairing window.
     fn open_bluetooth_pairing(&self) -> zbus::Result<()>;
+    /// The paired devices.
+    #[zbus(property)]
+    fn bluetooth_devices(&self) -> zbus::Result<Vec<BluetoothDevice>>;
+    /// Let a paired device stay connected in standby, so that it can wake the
+    /// speaker, or not.
+    fn set_bluetooth_stays_connected(&self, address: &str, stays: bool) -> zbus::Result<()>;
 
     #[zbus(property)]
     fn wifi(&self) -> zbus::Result<WifiStatus>;

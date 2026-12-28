@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -339,6 +339,14 @@ pub fn is_valid_standby_after(seconds: u32) -> bool {
     seconds == 0 || STANDBY_AFTER_SECONDS.contains(&seconds)
 }
 
+/// A Bluetooth device that is paired with this one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BluetoothDevice {
+    pub address: String,
+    pub name: String,
+    pub connected: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub revision: u64,
@@ -362,6 +370,11 @@ pub struct DeviceState {
     pub bluetooth_pairing: Option<BluetoothPairingSession>,
     #[serde(skip_serializing, default)]
     pub bluetooth_pairing_window: Option<OperationId>,
+    #[serde(skip)]
+    pub bluetooth_devices: Vec<BluetoothDevice>,
+    /// Addresses of the devices that stay connected in standby.
+    #[serde(skip)]
+    pub bluetooth_stays: BTreeSet<String>,
     #[serde(skip)]
     pub wifi_setup: Option<WifiSetupSession>,
     pub degraded: BTreeMap<Subsystem, DegradedReason>,
@@ -400,6 +413,8 @@ impl Default for DeviceState {
             confirmation: None,
             bluetooth_pairing: None,
             bluetooth_pairing_window: None,
+            bluetooth_devices: Vec::new(),
+            bluetooth_stays: BTreeSet::new(),
             wifi_setup: None,
             degraded: BTreeMap::new(),
             idle_generation: 0,
