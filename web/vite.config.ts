@@ -12,6 +12,9 @@ export default defineConfig({
     // no inline scripts or styles, so everything goes into files.
     assetsInlineLimit: 0,
     cssCodeSplit: false,
+    // The notices of what is bundled, linked from the settings. As .txt
+    // because the device serves that as text.
+    license: { fileName: 'licenses.txt' },
   },
   server: {
     proxy: {
