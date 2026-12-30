@@ -4,6 +4,9 @@
 # by checksum. A push to main publishes it under the rolling "web-latest"
 # release; a tag "web-v<version>" publishes a fixed one, which is what a
 # release image should pin.
+#
+# With it goes the demo for the website: the app with a simulated speaker, and
+# a picture of it.
 
 name: web
 
@@ -41,6 +44,8 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - run: npm run build:demo
+      - run: npm run picture
       - name: Pack
         id: pack
         run: |
@@ -53,6 +58,8 @@ jobs:
           # Reproducible: fixed owner, order and times.
           tar --sort=name --owner=0 --group=0 --numeric-owner \
               --mtime='@0' -C dist -czf "../$name" .
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime='@0' -C dist-demo -czf ../libretouch-demo.tar.gz .
           sha256sum "../$name" | tee "../$name.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v5
@@ -61,6 +68,7 @@ jobs:
           path: |
             ${{ steps.pack.outputs.name }}
             ${{ steps.pack.outputs.name }}.sha256
+            libretouch-demo.tar.gz
 
   publish:
     name: publish
@@ -85,11 +93,11 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/web-v* ]]; then
             tag="${GITHUB_REF#refs/tags/}"
             gh release create "$tag" --title "Browser app ${tag#web-v}" \
-              --notes "Built from ${GITHUB_SHA}." libretouch-web-*
+              --notes "Built from ${GITHUB_SHA}." libretouch-*
           else
             tag=web-latest
             gh release view "$tag" >/dev/null 2>&1 || \
               gh release create "$tag" --prerelease --title "Browser app (main)" \
                 --notes "Rolling build of main."
-            gh release upload "$tag" --clobber libretouch-web-*
+            gh release upload "$tag" --clobber libretouch-*
           fi

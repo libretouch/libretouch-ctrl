@@ -1,0 +1,23 @@
+:root.noted {
+  /* The note takes some of the height. */
+  --frame: 10.5rem;
+}
+
+.demo {
+  margin: 0;
+  height: 2rem;
+  line-height: 2rem;
+  padding: 0 1rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
+  font-size: 0.85rem;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.demo a {
+  color: inherit;
+  font-weight: 600;
+}
