@@ -91,7 +91,7 @@
 
 <style>
   header {
-    padding: 1rem 1rem 0.5rem;
+    padding: 0.5rem 1rem;
     max-width: 40rem;
     margin: 0 auto;
   }
@@ -110,7 +110,7 @@
   }
 
   main {
-    padding: 0.5rem 1rem 6rem;
+    padding: 0 1rem 4.5rem;
     max-width: 40rem;
     margin: 0 auto;
   }
@@ -138,7 +138,7 @@
   nav a {
     flex: 1;
     text-align: center;
-    padding: 0.8rem 0;
+    padding: 0.7rem 0;
     color: var(--muted);
     text-decoration: none;
     font-weight: 500;
