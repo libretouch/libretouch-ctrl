@@ -1,17 +1,11 @@
 [Unit]
 Description=libretouch HTTPS API and browser app
 Requires=libretouch-http.socket
-After=libretouch-http.socket dbus.service libretouch-ctrl.service batahola.service
+Wants=libretouch-http-takeover.service
+After=libretouch-http.socket libretouch-http-takeover.service dbus.service libretouch-ctrl.service batahola.service
 
 [Service]
-# Once, as root: copy the TLS identity and clients of libretouch-ctrl's
-# former HTTPS API where this service can read them, so enrolled apps keep
-# working. libretouch-http takes them over only while it has none of its own.
-ExecStartPre=+/bin/sh -c 'old=/var/lib/libretouch-ctrl; new=/var/lib/libretouch-http/previous; \
-    [ -e "$new" ] || [ ! -e "$old/state.json" ] && exit 0; \
-    mkdir -p "$new/identity" && cp -p "$old/state.json" "$new/" && \
-    cp -p "$old/identity/cert.pem" "$old/identity/key.pem" "$new/identity/" 2>/dev/null; \
-    chown -R libretouch-http:libretouch-http "$new"; chmod -R go-rwx "$new"'
+Type=notify
 ExecStart=/usr/bin/libretouch-http --previous-state-dir /var/lib/libretouch-http/previous
 Environment=RUST_LOG=info
 Restart=on-failure

@@ -1,0 +1,17 @@
+[Unit]
+Description=Hand the clients of the former HTTPS API to libretouch-http
+# Once: later starts skip this without running anything.
+ConditionPathExists=/var/lib/libretouch-ctrl/state.json
+ConditionPathExists=!/var/lib/libretouch-http/previous
+Before=libretouch-http.service
+
+[Service]
+Type=oneshot
+# As root: copy the TLS identity and clients of libretouch-ctrl's former
+# HTTPS API where libretouch-http can read them, so enrolled apps keep
+# working. libretouch-http takes them over only while it has none of its own.
+UMask=0077
+ExecStart=/bin/sh -c 'old=/var/lib/libretouch-ctrl; new=/var/lib/libretouch-http/previous; \
+    mkdir -p "$new/identity" && cp -p "$old/state.json" "$new/" && \
+    cp -p "$old/identity/cert.pem" "$old/identity/key.pem" "$new/identity/" 2>/dev/null; \
+    chown -R libretouch-http:libretouch-http "$new"; chmod -R go-rwx "$new"'
