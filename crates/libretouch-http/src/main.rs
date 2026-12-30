@@ -131,6 +131,23 @@ async fn listener(fallback: SocketAddr) -> anyhow::Result<TcpListener> {
     Ok(TcpListener::bind(fallback).await?)
 }
 
+/// Tell systemd that requests are answered from now on (`Type=notify`), which
+/// is what units ordered after this one wait for. Without systemd, nothing.
+fn notify_ready() -> std::io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+    let Some(socket) = std::env::var_os("NOTIFY_SOCKET") else {
+        return Ok(());
+    };
+    let address = match socket.as_encoded_bytes().strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name)?,
+        None => SocketAddr::from_pathname(&socket)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+    Ok(())
+}
+
 /// Names for the certificate: the configured ones and the generic one.
 fn subject_alt_names(config: &HttpConfig) -> Vec<String> {
     let mut names = vec!["libretouch.local".to_owned()];
@@ -205,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
     let acceptor = TlsAcceptor::from(identity.server_config);
     let connections = Arc::new(Semaphore::new(config.http.max_connections.max(1)));
     tracing::info!("serving");
+    notify_ready().context("telling systemd that the service is ready")?;
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
