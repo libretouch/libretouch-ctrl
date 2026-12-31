@@ -385,6 +385,9 @@ pub struct DeviceState {
     pub suspend_command_complete: Option<OperationId>,
     #[serde(skip)]
     pub resume_command_complete: Option<OperationId>,
+    /// Someone switched the device on again while it was still entering standby.
+    #[serde(skip)]
+    pub wake_when_standby: Option<WakeCause>,
     #[serde(skip)]
     pub pending_amplifier: Option<(OperationId, bool)>,
     #[serde(skip)]
@@ -422,6 +425,7 @@ impl Default for DeviceState {
             next_operation: 1,
             suspend_command_complete: None,
             resume_command_complete: None,
+            wake_when_standby: None,
             pending_amplifier: None,
             amplifier_output_state: AmplifierState::Unknown,
             pending_volume: None,

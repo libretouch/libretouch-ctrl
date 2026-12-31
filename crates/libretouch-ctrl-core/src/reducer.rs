@@ -331,6 +331,11 @@ pub fn reduce(mut state: DeviceState, event: Event, policy: Policy) -> Reduction
             }
         }
     }
+    if matches!(state.operating_mode, OperatingMode::Standby)
+        && let Some(cause) = state.wake_when_standby.take()
+    {
+        begin_wake(&mut state, cause, &mut effects);
+    }
     reconcile_idle(&mut state, policy, &mut effects);
     follow_night(&before, &state, &mut effects);
     leave_phones(&before, &state, &mut effects);
@@ -366,10 +371,11 @@ fn handle_command(
     match command {
         Command::SetActive(active) => set_active(state, active, wake_cause(origin), effects),
         Command::TogglePower => {
-            let active = !matches!(
-                state.operating_mode,
-                OperatingMode::Active | OperatingMode::EnteringStandby { .. }
-            );
+            let active = match state.operating_mode {
+                OperatingMode::Active => false,
+                OperatingMode::EnteringStandby { .. } => state.wake_when_standby.is_none(),
+                _ => true,
+            };
             set_active(state, active, wake_cause(origin), effects);
         }
         Command::PlayPause => effects.push(Effect::Batahola(
@@ -755,7 +761,11 @@ fn wake_cause(origin: &CommandOrigin) -> WakeCause {
 }
 
 fn set_active(state: &mut DeviceState, active: bool, cause: WakeCause, effects: &mut Vec<Effect>) {
-    if active && matches!(state.operating_mode, OperatingMode::Standby) {
+    if matches!(state.operating_mode, OperatingMode::EnteringStandby { .. }) {
+        // Not cut short: it fades the source out. A device that has just
+        // started goes through it, too, and must not miss the first press.
+        state.wake_when_standby = active.then_some(cause);
+    } else if active && matches!(state.operating_mode, OperatingMode::Standby) {
         begin_wake(state, cause, effects);
     } else if !active && matches!(state.operating_mode, OperatingMode::Active) {
         begin_standby(state, effects);
@@ -766,6 +776,7 @@ fn begin_standby(state: &mut DeviceState, effects: &mut Vec<Effect>) {
     let operation = state.allocate_operation();
     state.operating_mode = OperatingMode::EnteringStandby { operation };
     state.suspend_command_complete = None;
+    state.wake_when_standby = None;
     cancel_idle(state, effects);
     // No separate Pause: Batahola's Suspend fades the source out, pauses it
     // once silent, and replies when done (protocol 1.4). A Pause sent first

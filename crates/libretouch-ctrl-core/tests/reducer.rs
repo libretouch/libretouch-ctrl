@@ -761,6 +761,41 @@ fn a_device_woken_by_a_plugin_can_be_sent_back_to_standby() {
 }
 
 #[test]
+fn a_press_while_entering_standby_wakes_the_device_afterwards() {
+    for presses in 1..=2 {
+        let mut state = active(PlaybackStatus::Stopped);
+        state.operating_mode = OperatingMode::EnteringStandby {
+            operation: OperationId(7),
+        };
+        state.pending_amplifier = Some((OperationId(7), true));
+        for _ in 0..presses {
+            state = command(state, Command::TogglePower, CommandOrigin::Keypad).state;
+            assert!(matches!(
+                state.operating_mode,
+                OperatingMode::EnteringStandby { .. }
+            ));
+        }
+        let done = reduce(
+            state,
+            Event::AmplifierSet {
+                operation: OperationId(7),
+                standby: true,
+                result: Ok(()),
+            },
+            policy(),
+        );
+        if presses == 1 {
+            assert!(matches!(
+                done.state.operating_mode,
+                OperatingMode::LeavingStandby { .. }
+            ));
+        } else {
+            assert_eq!(done.state.operating_mode, OperatingMode::Standby);
+        }
+    }
+}
+
+#[test]
 fn a_plugin_wake_that_finds_nothing_playing_re_arms_the_idle_timer() {
     // Otherwise a device woken by a source that immediately went quiet would
     // sit in active mode with the amplifier on until someone touched it.
