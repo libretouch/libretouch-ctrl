@@ -75,6 +75,8 @@ struct Inner {
     coordinator: Mutex<Option<CoordinatorHandle>>,
     window: Mutex<Option<PairingWindow>>,
     started: AtomicBool,
+    /// Whether the adapter has been there once.
+    ready: tokio::sync::watch::Sender<bool>,
     /// The alias the adapter should carry: the device name.
     alias: Mutex<Option<String>>,
     /// A confirmation is pending: the LED blinks as for pairing.
@@ -104,9 +106,18 @@ impl BluetoothManager {
                 coordinator: Mutex::new(None),
                 window: Mutex::new(None),
                 started: AtomicBool::new(false),
+                ready: tokio::sync::watch::Sender::new(false),
                 alias: Mutex::new(None),
                 confirming: AtomicBool::new(false),
             }),
+        }
+    }
+
+    /// Wait until the adapter is there for the first time.
+    pub fn ready(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut ready = self.inner.ready.subscribe();
+        async move {
+            let _ = ready.wait_for(|ready| *ready).await;
         }
     }
 
@@ -451,6 +462,7 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
             status: AdapterStatus::Available,
         })
         .await;
+    manager.inner.ready.send_replace(true);
     tracing::info!(
         capability = CAPABILITY,
         adapter = %adapter_path,

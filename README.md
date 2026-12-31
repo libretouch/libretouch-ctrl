@@ -5,7 +5,7 @@ The programs that make a libretouch device an appliance:
 | Program | Task |
 |---|---|
 | `libretouch-ctrl` | Device control: buttons, IR remote, standby, amplifier, presets, Bluetooth pairing, Wi-Fi, and what the display shows |
-| `libretouch-displayd` | Owns the display and plays the boot animation |
+| `libretouch-displayd` | Owns the display and shows the progress bar at boot |
 | `libretouch-http` | REST API and browser app over HTTPS |
 
 Playback is the task of [Batahola](https://github.com/libretouch/batahola),

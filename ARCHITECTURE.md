@@ -55,7 +55,7 @@ or must restart on its own is a separate process.
 | Buttons and IR decoding | Linux input subsystem | Reads `evdev` events and assigns user meaning |
 | Device operating mode and idle policy | libretouch-ctrl | Sole authority |
 | What the display shows | libretouch-ctrl | Renders frames from the state and presents them over D-Bus |
-| The panel, DRM/KMS, and the boot animation | libretouch-displayd | A client of `org.libretouch.Display1` |
+| The panel, DRM/KMS, and the progress bar at boot | libretouch-displayd | A client of `org.libretouch.Display1` |
 | Wi-Fi radio, authentication, and saved networks | `wpa_supplicant` | Has it scan, join, and forget networks; runs Wi-Fi setup |
 | Addresses, and DHCP in the setup network | `systemd-networkd` | None; not a network manager |
 | Bluetooth audio and recent devices | Batahola's Bluetooth plugin and BlueZ | Sees them as sources through Batahola |
@@ -225,7 +225,7 @@ do nothing until Batahola has a command for rating.
 ## Display
 
 `libretouch-displayd` is the only process that opens the DRM device. It starts
-early, plays the boot animation, and hands the panel to the first client. It
+early, shows the progress bar at boot, and hands the panel to the first client. It
 knows about pixels, not about screens: libretouch-ctrl renders each view from
 the state snapshot into a frame and presents it. Views never call Batahola or
 change policy.

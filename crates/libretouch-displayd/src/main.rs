@@ -34,25 +34,16 @@ struct Args {
     )]
     device: PathBuf,
 
-    /// Boot animation. A missing file is not fatal: the server starts with the
-    /// panel off and waits for a client.
-    #[arg(
-        long,
-        default_value = "/usr/share/libretouch/boot-splash.gif",
-        env = "LIBRETOUCH_DISPLAY_SPLASH"
-    )]
-    splash: PathBuf,
-
-    /// Give up on the boot animation after this long if no client has
+    /// Give up on the progress bar after this long if no client has
     /// connected, and disable the panel. Guards against an OLED left showing
-    /// a static logo when the rest of the system failed to come up.
+    /// a static picture when the rest of the system failed to come up.
     #[arg(long, default_value_t = 120, env = "LIBRETOUCH_DISPLAY_SPLASH_TIMEOUT")]
     splash_timeout_seconds: u64,
 
     /// How long to keep looking for the panel before concluding this device
     /// does not have one.
     ///
-    /// This unit starts before `basic.target` so the animation is on screen
+    /// This unit starts before `basic.target` so the progress bar is on screen
     /// while the system is still coming up, which means it can easily run
     /// before the panel driver has probed. Short window, because the only
     /// thing waiting longer buys is a later splash on a device that has a
@@ -127,7 +118,6 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     tracing::info!(
         device = %args.device.display(),
-        splash = %args.splash.display(),
         splash_timeout_seconds = args.splash_timeout_seconds,
         wait_for_panel_seconds = args.wait_for_panel_seconds,
         kmsg = reaches_kmsg,
@@ -153,20 +143,5 @@ async fn main() -> Result<()> {
         return Ok(());
     };
 
-    let splash = match splash::Splash::load(&args.splash) {
-        Ok(splash) => Some(splash),
-        Err(error) => {
-            // Not fatal. A device that boots without its animation should
-            // still show status once libretouch-ctrl connects.
-            tracing::warn!(%error, "no boot animation; starting with the panel off");
-            None
-        }
-    };
-
-    service::run(
-        output,
-        splash,
-        Duration::from_secs(args.splash_timeout_seconds),
-    )
-    .await
+    service::run(output, Duration::from_secs(args.splash_timeout_seconds)).await
 }

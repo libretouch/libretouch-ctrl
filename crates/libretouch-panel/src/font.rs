@@ -1,14 +1,14 @@
 //! The display's bitmap fonts. `tools/make-display-fonts.py` makes them and
 //! describes the format.
 
-use super::surface::Surface;
+use crate::surface::Surface;
 
 /// Titles, codes and the volume.
-pub const LARGE: Font = Font::new(include_bytes!("../../fonts/large.font"));
+pub const LARGE: Font = Font::new(include_bytes!("../fonts/large.font"));
 /// The line under the title.
-pub const MEDIUM: Font = Font::new(include_bytes!("../../fonts/medium.font"));
+pub const MEDIUM: Font = Font::new(include_bytes!("../fonts/medium.font"));
 /// The line at the bottom.
-pub const SMALL: Font = Font::new(include_bytes!("../../fonts/small.font"));
+pub const SMALL: Font = Font::new(include_bytes!("../fonts/small.font"));
 
 const HEADER: usize = 4;
 const ENTRY: usize = 12;
@@ -34,11 +34,13 @@ impl Font {
     }
 
     /// Rows above the baseline that a glyph may use.
+    #[must_use]
     pub fn ascent(self) -> i32 {
         i32::from(self.data[0])
     }
 
     /// Rows a line of text may use in all.
+    #[must_use]
     pub fn height(self) -> i32 {
         self.ascent() + i32::from(self.data[1])
     }
@@ -87,6 +89,7 @@ impl Font {
             .filter_map(move |character| self.find(character).or_else(|| self.find('?')))
     }
 
+    #[must_use]
     pub fn width(self, text: &str) -> i32 {
         self.glyphs(text).map(|glyph| glyph.advance).sum()
     }

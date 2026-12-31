@@ -204,7 +204,19 @@ async fn main() -> Result<()> {
     }
     if config.display.enabled {
         display_queue.enqueue(coordinator.subscribe().borrow().clone());
-        display::spawn(&config.display, display_receiver, coordinator.clone());
+        // Bluetooth is the last thing to start.
+        let bluetooth_ready = bluetooth.as_ref().map(bluetooth::BluetoothManager::ready);
+        let started = async {
+            if let Some(ready) = bluetooth_ready {
+                ready.await;
+            }
+        };
+        display::spawn(
+            &config.display,
+            display_receiver,
+            coordinator.clone(),
+            started,
+        );
     }
     while startup_state.borrow().revision == 0 {
         startup_state

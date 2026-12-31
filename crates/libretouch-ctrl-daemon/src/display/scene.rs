@@ -17,9 +17,8 @@ use std::time::{Duration, Instant};
 use libretouch_ctrl_core::{PlaybackStatus, WifiSetupView};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use super::font::{Font, LARGE, MEDIUM, SMALL};
-use super::surface::{DISPLAY_HEIGHT, DISPLAY_WIDTH, Frame, Surface};
 use super::{DisplayView, Progress};
+use libretouch_panel::{DISPLAY_HEIGHT, DISPLAY_WIDTH, Font, Frame, LARGE, MEDIUM, SMALL, Surface};
 
 const PANEL_WIDTH: i32 = DISPLAY_WIDTH as i32;
 /// The panel's left and right edges are hidden when seen from the side.
