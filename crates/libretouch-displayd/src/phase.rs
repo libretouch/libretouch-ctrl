@@ -2,16 +2,12 @@
 //!
 //! The rules, in the order they were asked for:
 //!
-//! 1. At startup the server plays the boot animation. Nobody else owns the
+//! 1. At startup the server shows the progress bar. Nobody else owns the
 //!    panel; there is no client yet.
-//! 2. When a client presents its first frame, the animation is **not** cut
-//!    off mid-way. The handover waits for the current loop to reach its last
-//!    frame, so the transition happens at the animation's own seam rather
-//!    than at an arbitrary point. On a 52-frame logo that is the difference
-//!    between a dissolve and a glitch.
-//! 3. If the boot phase ends -- animation exhausted or timed out -- and no
-//!    client ever arrived, the panel is **disabled**, not merely blanked. An
-//!    OLED showing a static logo indefinitely burns it in.
+//! 2. When a client presents its first frame, or turns the panel off, the
+//!    bar is **not** cut off mid-way. It comes to its end first.
+//! 3. If the boot phase times out and no client ever arrived, the panel is **disabled**, not merely blanked. An
+//!    OLED showing a static picture indefinitely burns it in.
 //! 4. Once a client is connected, burn-in is the client's problem. It knows
 //!    about standby, idle timeouts and what it is drawing; the server does
 //!    not and must not second-guess it.
@@ -26,9 +22,9 @@ use crate::frame::Grey4Frame;
 /// What the server is currently doing with the panel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
-    /// Playing the boot animation; no client has presented yet.
+    /// Showing the progress bar; no client has presented yet.
     Splash,
-    /// A client has presented, but the animation is finishing its loop first.
+    /// A client has presented, but the bar comes to its end first.
     HandingOver,
     /// A client owns the panel.
     Client,
@@ -63,26 +59,22 @@ pub enum Action {
 #[derive(Debug)]
 pub struct Machine {
     phase: Phase,
-    /// Frame a client presented while the animation was still finishing.
+    /// What a client asked for while the bar was still there.
     /// Only the newest is kept: an older frame is stale by definition, and
     /// the client is describing a current state rather than queueing work.
-    pending: Option<Grey4Frame>,
+    pending: Action,
     splash_timeout: Duration,
     elapsed: Duration,
-    /// Whether an animation is actually playing. Without one there is no
-    /// loop-completion event, so the handover seam cannot be used.
-    has_splash: bool,
 }
 
 impl Machine {
     #[must_use]
-    pub fn new(splash_timeout: Duration, has_splash: bool) -> Self {
+    pub fn new(splash_timeout: Duration) -> Self {
         Self {
             phase: Phase::Splash,
-            pending: None,
+            pending: Action::None,
             splash_timeout,
             elapsed: Duration::ZERO,
-            has_splash,
         }
     }
 
@@ -94,29 +86,8 @@ impl Machine {
     /// A client presented a frame.
     pub fn present(&mut self, frame: Grey4Frame) -> Action {
         match self.phase {
-            // Rule 2: do not cut the animation off. Hold the frame until the
-            // loop completes.
-            // Waiting for the end of a loop only makes sense when a loop is
-            // running.  With no animation there is nothing to be smooth about
-            // and nothing that will ever report a loop completing, so a
-            // client that waits here waits forever -- which is exactly what
-            // happened on hardware when the boot GIF failed to decode: the
-            // panel sat dark in HandingOver with a frame pending.
-            Phase::Splash if !self.has_splash => {
-                self.phase = Phase::Client;
-                tracing::info!("client presented and there is no animation; taking the panel now");
-                Action::Show(Box::new(frame))
-            }
-            Phase::Splash => {
-                self.phase = Phase::HandingOver;
-                self.pending = Some(frame);
-                tracing::info!("client presented during splash; handing over at end of loop");
-                Action::None
-            }
-            Phase::HandingOver => {
-                self.pending = Some(frame);
-                Action::None
-            }
+            // Rule 2: do not cut the bar off. Hold the frame until it is gone.
+            Phase::Splash | Phase::HandingOver => self.hold(Action::Show(Box::new(frame))),
             // Rule 4: from here the client drives, including waking the panel
             // back up after it asked for it to be turned off.
             Phase::Client | Phase::Off => {
@@ -126,17 +97,30 @@ impl Machine {
         }
     }
 
-    /// The boot animation reached the end of a loop.
-    pub fn splash_loop_completed(&mut self) -> Action {
-        if self.phase == Phase::HandingOver {
-            self.phase = Phase::Client;
-            tracing::info!("splash loop finished; client now owns the panel");
-            return self
-                .pending
-                .take()
-                .map_or(Action::None, |frame| Action::Show(Box::new(frame)));
+    /// Keep what the client wants until the bar is gone.
+    fn hold(&mut self, action: Action) -> Action {
+        if self.phase == Phase::Splash {
+            self.phase = Phase::HandingOver;
+            tracing::info!("a client is there; ending the progress bar");
         }
+        self.pending = action;
         Action::None
+    }
+
+    /// Whether a client has a frame to show, rather than nothing at all.
+    #[must_use]
+    pub const fn frame_waits(&self) -> bool {
+        matches!(self.pending, Action::Show(_))
+    }
+
+    /// The progress bar is gone.
+    pub fn splash_completed(&mut self) -> Action {
+        if self.phase != Phase::HandingOver {
+            return Action::None;
+        }
+        self.phase = Phase::Client;
+        tracing::info!("progress bar gone; client now owns the panel");
+        std::mem::replace(&mut self.pending, Action::None)
     }
 
     /// Time passed during the boot phase.
@@ -161,14 +145,16 @@ impl Machine {
         // Deliberately allowed from any phase: a client that comes up already
         // in standby should be able to say so without first drawing a frame
         // it does not want shown.
+        if matches!(self.phase, Phase::Splash | Phase::HandingOver) {
+            return self.hold(Action::Disable);
+        }
         self.phase = Phase::Client;
-        self.pending = None;
         Action::Disable
     }
 
     /// The client released the panel, or vanished from the bus.
     pub fn client_gone(&mut self) -> Action {
-        self.pending = None;
+        self.pending = Action::None;
         if self.phase == Phase::Off {
             return Action::None;
         }
@@ -187,21 +173,7 @@ mod tests {
     }
 
     fn machine() -> Machine {
-        Machine::new(Duration::from_mins(1), true)
-    }
-
-    #[test]
-    fn with_no_animation_a_client_takes_the_panel_immediately() {
-        // Regression: on hardware the boot GIF failed to decode, so no loop
-        // was running, and a client presenting sat in HandingOver forever
-        // with the panel dark and its frame pending.
-        let mut machine = Machine::new(Duration::from_secs(10), false);
-        let action = machine.present(frame());
-        assert!(
-            matches!(action, Action::Show(_)),
-            "expected the frame to be shown at once, got {action:?}"
-        );
-        assert_eq!(machine.phase(), Phase::Client);
+        Machine::new(Duration::from_mins(1))
     }
 
     #[test]
@@ -213,18 +185,26 @@ mod tests {
     }
 
     #[test]
-    fn handover_waits_for_the_loop_to_finish() {
+    fn handover_waits_for_the_full_bar() {
         let mut machine = machine();
         // The client's frame is accepted but deliberately not shown yet.
         assert_eq!(machine.present(frame()), Action::None);
         assert_eq!(machine.phase(), Phase::HandingOver);
 
-        // Only at the seam does it appear.
-        assert_eq!(
-            machine.splash_loop_completed(),
-            Action::Show(Box::new(frame()))
-        );
+        // Only then does it appear.
+        assert_eq!(machine.splash_completed(), Action::Show(Box::new(frame())));
         assert_eq!(machine.phase(), Phase::Client);
+    }
+
+    #[test]
+    fn turning_the_panel_off_waits_for_the_full_bar_too() {
+        // A speaker that starts in standby asks for this first.
+        let mut machine = machine();
+        assert_eq!(machine.blank(), Action::None);
+        assert_eq!(machine.phase(), Phase::HandingOver);
+        assert_eq!(machine.splash_completed(), Action::Disable);
+        assert_eq!(machine.phase(), Phase::Client);
+        assert_eq!(machine.blank(), Action::Disable);
     }
 
     #[test]
@@ -234,7 +214,7 @@ mod tests {
         let newer = Grey4Frame::from_wire(vec![0xAB; crate::frame::GREY4_FRAME_BYTES]).unwrap();
         machine.present(newer.clone());
         assert_eq!(
-            machine.splash_loop_completed(),
+            machine.splash_completed(),
             Action::Show(Box::new(newer)),
             "a frame queued during handover is state, not a work item"
         );
@@ -242,7 +222,7 @@ mod tests {
 
     #[test]
     fn splash_timeout_disables_the_panel() {
-        let mut machine = Machine::new(Duration::from_secs(10), true);
+        let mut machine = Machine::new(Duration::from_secs(10));
         assert_eq!(machine.tick(Duration::from_secs(9)), Action::None);
         assert_eq!(machine.tick(Duration::from_secs(1)), Action::Disable);
         assert_eq!(machine.phase(), Phase::Off);
@@ -250,9 +230,9 @@ mod tests {
 
     #[test]
     fn timeout_does_not_fire_once_a_client_owns_the_panel() {
-        let mut machine = Machine::new(Duration::from_secs(10), true);
+        let mut machine = Machine::new(Duration::from_secs(10));
         machine.present(frame());
-        machine.splash_loop_completed();
+        machine.splash_completed();
         // Rule 4: burn-in is the client's business now, and the server must
         // not blank a panel the client is deliberately driving.
         assert_eq!(machine.tick(Duration::from_hours(1)), Action::None);
@@ -263,7 +243,7 @@ mod tests {
     fn losing_the_client_disables_the_panel() {
         let mut machine = machine();
         machine.present(frame());
-        machine.splash_loop_completed();
+        machine.splash_completed();
         assert_eq!(machine.client_gone(), Action::Disable);
         assert_eq!(machine.phase(), Phase::Off);
     }
@@ -272,7 +252,7 @@ mod tests {
     fn a_client_can_come_back_after_going_away() {
         let mut machine = machine();
         machine.present(frame());
-        machine.splash_loop_completed();
+        machine.splash_completed();
         machine.client_gone();
         // libretouch-ctrl restarting must not leave the panel dark forever.
         assert_eq!(machine.present(frame()), Action::Show(Box::new(frame())));

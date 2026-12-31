@@ -9,7 +9,7 @@ and a process that holds it does not give it up politely — it gives it up by
 exiting, in whatever state it happened to leave the pipe.
 
 Before this server there were two long-lived processes that both wanted the
-panel: the boot animation and `libretouch-ctrl`. That needs a handover
+panel: the boot screen and `libretouch-ctrl`. That needs a handover
 protocol, and the one that existed by accident failed in two different ways
 inside four seconds on a real boot:
 
@@ -49,6 +49,10 @@ interface `org.libretouch.Display1`.
 | `FrameBytes` | `u` | 6144 — size a `Present` payload from this, do not assume |
 | `Brightness` | `u` | read/write: percent of the usual brightness, 1–100; stays until it is set again |
 | `Phase` | `s` | `splash`, `handing-over`, `client`, `off`. Diagnostics only |
+
+The usual brightness depends on the panel. The bootloader puts its type on the
+kernel's command line: the contrast is 0x85 for `oled_type=0`, 0x9c for
+`oled_type=1`, and the driver's default for anything else.
 
 `Phase` races with your own calls by definition. Read it in a log, never
 branch on it.
@@ -112,7 +116,7 @@ know.
    ┌─────────┐ ──────────────────▶ ┌──────────────┐
    │ splash  │                     │ handing-over │
    └─────────┘                     └──────────────┘
-        │                                 │ end of animation loop
+        │                                 │ bar is gone
         │ timeout, no client              ▼
         │                            ┌─────────┐
         └──────────────────────────▶ │  off    │ ◀── client gone / Release / Blank
@@ -124,16 +128,30 @@ know.
                                      └─────────┘
 ```
 
-**Handover waits for the loop.** A client presenting during the boot animation
-does not cut it off. The frame is held and shown when the animation reaches
-the end of its loop, so the transition lands on the animation's own seam. On a
-52-frame logo that is the difference between a dissolve and a glitch. Only the
-newest held frame survives — a client is describing current state, not
-queueing work.
+**The progress bar continues the bootloader's.** The bootloader leaves an
+empty bar on the panel, and the panel driver keeps it until the first frame.
+The server draws the same bar, 94 by 20 pixels with a frame of 2 and its corner
+at 17, 40, and fills it up. The filled part looks like an equalizer. The name
+fades in above it letter by letter, then the version from `/etc/os-release`
+below.
+
+The bar has a section for each of D-Bus, PipeWire, Batahola, `libretouch-ctrl`,
+the name resolution and Bluetooth, as long as it usually takes until that
+service starts. It follows the clock within a section, but does not leave it
+before the service has started, so a start that hangs shows where. The bar never
+becomes full on its own. `libretouch-ctrl` takes over when Bluetooth is ready,
+which is last, or as soon as someone presses a button.
+
+**Handover waits for the end of the bar.** When a client blanks the panel, the
+bars of the equalizer rise to the top, then the bar and the version fade out,
+and the name last. A client that presents a frame has someone waiting for it,
+so everything fades out at once. Then the client gets what it asked for. Only
+the newest request survives: a client is describing current state, not queueing
+work.
 
 **No client means the panel is disabled.** If the boot phase times out with
 nobody connected, the panel is powered down rather than left showing a static
-logo. `disable()` goes through the ssd130x `atomic_disable` path, which sends
+picture. `disable()` goes through the ssd130x `atomic_disable` path, which sends
 `DISPLAY_OFF` and drops the OLED supply — a black frame would still be driving
 the panel and would still burn in.
 

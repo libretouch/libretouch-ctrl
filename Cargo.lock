@@ -656,15 +656,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gif"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
-dependencies = [
- "weezl",
-]
-
-[[package]]
 name = "gpiod"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -918,6 +909,7 @@ dependencies = [
  "jiff",
  "libretouch-control-ipc",
  "libretouch-ctrl-core",
+ "libretouch-panel",
  "qrcodegen",
  "rand",
  "rqrr",
@@ -941,7 +933,7 @@ dependencies = [
  "clap",
  "drm",
  "futures-util",
- "gif",
+ "libretouch-panel",
  "rustix",
  "serde_bytes",
  "thiserror",
@@ -982,6 +974,10 @@ dependencies = [
  "tracing-subscriber",
  "zbus",
 ]
+
+[[package]]
+name = "libretouch-panel"
+version = "0.1.0"
 
 [[package]]
 name = "linux-raw-sys"
@@ -1994,12 +1990,6 @@ checksum = "7ef64dbcc55df09c7e5a46182d181c2cfa3e925f3da937ea764728b4bbb9dcbf"
 dependencies = [
  "unicode-ident",
 ]
-
-[[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "winapi"

@@ -224,7 +224,8 @@ mod tests {
         }
         let (client, shown, task) = start();
         for _ in 0..=MAX_WAITING {
-            client.send(&message(due_in(5000), 1)).await.unwrap();
+            // The last ones fail if it has been dropped already.
+            let _ = client.send(&message(due_in(5000), 1)).await;
         }
         task.await.unwrap();
         assert!(shown.lock().unwrap().is_empty());

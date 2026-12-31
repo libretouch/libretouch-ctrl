@@ -14,6 +14,7 @@ use futures_util::StreamExt as _;
 use tokio::net::UnixDatagram;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 use zbus::{connection, fdo, interface, names::UniqueName};
 
 use crate::drm::{DisplayError, Output};
@@ -22,7 +23,7 @@ use crate::frame::{
 };
 use crate::link;
 use crate::phase::{Action, Machine, Phase};
-use crate::splash::{LoopState, Splash};
+use crate::splash::{self, Ending, Progress, Splash};
 
 pub const BUS_NAME: &str = "org.libretouch.Display";
 pub const OBJECT_PATH: &str = "/org/libretouch/Display";
@@ -130,9 +131,8 @@ impl Display {
     /// `frame` is exactly `GREY4_FRAME_BYTES` of 4bpp greyscale, two pixels
     /// per byte, even x in the high nibble -- the `DRM_FORMAT_R4` layout.
     ///
-    /// Presenting during the boot animation does not interrupt it: the frame
-    /// is held and shown when the animation reaches the end of its loop, so
-    /// the handover happens at the animation's own seam. The call returns
+    /// Presenting while the progress bar is shown does not cut it off: the
+    /// frame is held and shown once the bar has faded out. The call returns
     /// immediately either way; it is not a promise that the frame is lit yet.
     async fn present(
         &self,
@@ -276,10 +276,10 @@ fn sender_of(header: &zbus::message::Header<'_>) -> fdo::Result<String> {
         .ok_or_else(|| fdo::Error::Failed("message has no sender".into()))
 }
 
-pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duration) -> Result<()> {
+pub async fn run(output: Output, splash_timeout: Duration) -> Result<()> {
     let inner = Arc::new(Mutex::new(Inner {
         output,
-        machine: Machine::new(splash_timeout, splash.is_some()),
+        machine: Machine::new(splash_timeout),
         client: None,
         link: None,
         failing: false,
@@ -294,9 +294,9 @@ pub async fn run(output: Output, splash: Option<Splash>, splash_timeout: Duratio
     // would mean no splash at all on a boot where dbus is slow, and no splash
     // ever on a boot where it fails.
     //
-    // So: animation now, bus when it turns up. Nothing about showing frames
+    // So: the progress bar now, bus when it turns up. Nothing about showing frames
     // needs a bus; only accepting frames from a client does.
-    tokio::spawn(drive_splash(inner.clone(), splash, splash_timeout));
+    tokio::spawn(drive_splash(inner.clone()));
 
     // Retries forever rather than failing. There is no useful "give up" here:
     // if the bus never appears the splash timeout still disables the panel,
@@ -367,51 +367,74 @@ async fn try_serve(inner: Arc<Mutex<Inner>>) -> Result<zbus::Connection> {
         .context("serve the display interface on the system bus")
 }
 
-/// Play the boot animation, and enforce the splash timeout.
+/// Show the progress bar until a client has the panel or the time is up.
 ///
-/// Runs independently of the bus so the panel lights up as early as possible.
-async fn drive_splash(inner: Arc<Mutex<Inner>>, splash: Option<Splash>, splash_timeout: Duration) {
-    let Some(mut splash) = splash else {
-        // No animation, so the timeout is the only thing that ends the boot
-        // phase and turns the panel off.
-        tokio::time::sleep(splash_timeout).await;
-        let mut guard = inner.lock().await;
-        let action = guard.machine.tick(splash_timeout);
-        guard.apply(action);
-        return;
-    };
+/// Runs independently of the bus so the panel is driven as early as possible.
+async fn drive_splash(inner: Arc<Mutex<Inner>>) {
+    /// Time between two frames.
+    const STEP: Duration = Duration::from_millis(50);
 
+    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let splash = Splash::new(splash::version(&os_release));
+    let start = Instant::now();
+    let mut steps = Progress::default();
+    let mut progress = 0.0;
+    // When the end began, and when someone began to wait for it.
+    let mut end = None;
+    let mut hurry = None;
+    // The animation stops when a frame is late, so tell how late one was.
+    let mut last = start;
+    let mut longest = (Duration::ZERO, Duration::ZERO);
+    let (mut looking, mut showing) = (Duration::ZERO, Duration::ZERO);
     loop {
-        let (delay, handed_over) = {
-            let mut guard = inner.lock().await;
-            if !matches!(guard.machine.phase(), Phase::Splash | Phase::HandingOver) {
-                return;
-            }
-            let current = splash.current().clone();
-            guard.apply(Action::Show(Box::new(current.frame)));
-            match splash.advance() {
-                LoopState::Completed => {
-                    // The seam. If a client is waiting this is where it takes
-                    // over; see phase.rs.
-                    let action = guard.machine.splash_loop_completed();
-                    let handed_over = !matches!(action, Action::None);
-                    guard.apply(action);
-                    (current.delay, handed_over)
-                }
-                LoopState::Running => (current.delay, false),
-            }
-        };
-        if handed_over {
-            return;
-        }
-        tokio::time::sleep(delay).await;
+        let began = Instant::now();
         let mut guard = inner.lock().await;
-        let action = guard.machine.tick(delay);
-        let stop = matches!(action, Action::Disable);
-        guard.apply(action);
-        if stop {
+        let ending = match guard.machine.phase() {
+            Phase::Splash => {
+                let before = Instant::now();
+                progress = steps.update(start.elapsed());
+                looking = looking.max(before.elapsed());
+                Some(Ending::NOT_YET)
+            }
+            Phase::HandingOver => {
+                let now = Instant::now();
+                let since = *end.get_or_insert(now);
+                if hurry.is_none() && guard.machine.frame_waits() {
+                    hurry = Some(now);
+                }
+                // In a hurry it stays as it was, but for the fading.
+                Ending::after(hurry.unwrap_or(now) - since).and_then(|ending| match hurry {
+                    Some(hurry) => ending.hurried(now - hurry),
+                    None => Some(ending),
+                })
+            }
+            Phase::Client | Phase::Off => return,
+        };
+        let Some(ending) = ending else {
+            let action = guard.machine.splash_completed();
+            guard.apply(action);
+            tracing::info!(
+                longest_ms = longest.0.as_millis(),
+                at_ms = longest.1.as_millis(),
+                looking_ms = looking.as_millis(),
+                showing_ms = showing.as_millis(),
+                "longest time between two frames"
+            );
             return;
-        }
+        };
+        let frame = splash.frame(progress, start.elapsed(), ending);
+        let before = Instant::now();
+        guard.apply(Action::Show(Box::new(frame)));
+        showing = showing.max(before.elapsed());
+        drop(guard);
+        longest = longest.max((last.elapsed(), start.elapsed()));
+        last = Instant::now();
+
+        // Counted from the start of the frame, so that they come evenly.
+        tokio::time::sleep(STEP.saturating_sub(began.elapsed())).await;
+        let mut guard = inner.lock().await;
+        let action = guard.machine.tick(STEP);
+        guard.apply(action);
     }
 }
 

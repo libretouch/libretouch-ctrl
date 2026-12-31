@@ -9,14 +9,13 @@ rust-version = "1.92"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+libretouch-panel = { path = "crates/libretouch-panel" }
 anyhow = "1.0"
 async-trait = "0.1"
 axum = { version = "0.8.9", features = ["json"] }
 base64 = "0.23.1"
 clap = { version = "4.6", features = ["derive", "env"] }
 drm = "0.15.0"
-# Boot animation decoding. Pure Rust, no C decoder to cross-compile.
-gif = { version = "0.14", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 evdev = { version = "0.13", features = ["tokio"] }
 gpiod = { version = "0.3.0", default-features = false, features = ["v2"] }

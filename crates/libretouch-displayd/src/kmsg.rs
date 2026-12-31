@@ -9,9 +9,8 @@
 //! the runtime journal nowhere near its size limit.
 //!
 //! This unit starts right after the DRM module, around 13 seconds in, which
-//! puts its entire startup -- the panel geometry it found, the animation it
-//! loaded, and any reason it could not drive the display -- inside the window
-//! that gets thrown away. Two separate hardware faults were diagnosed blind
+//! puts its entire startup -- the panel geometry it found, and any reason it
+//! could not drive the display -- inside the window that gets thrown away. Two separate hardware faults were diagnosed blind
 //! because of it.
 //!
 //! The kernel ring buffer has none of those problems. It is stamped with the

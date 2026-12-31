@@ -3,7 +3,7 @@ Description=libretouch display server
 Documentation=file:///usr/share/doc/libretouch/display-server.md
 
 # Starts as early as the DRM device can exist, which is the whole point: the
-# boot animation is worth nothing if it appears after boot is over. That means
+# progress bar is worth nothing if it appears after boot is over. That means
 # before basic.target, and specifically *without* waiting for dbus.service --
 # the server drives the panel first and connects to the bus whenever it turns
 # up, retrying until then. See service.rs.
@@ -16,7 +16,7 @@ After=modprobe@drm.service
 # Nothing else may be added here. Every sandboxing option below that pulls in
 # an ordering of its own has to be checked against this list: PrivateTmp=yes,
 # for one, orders the unit after systemd-tmpfiles-setup.service and so after
-# local-fs.target, which on the device held the boot animation back by five
+# local-fs.target, which on the device held the progress bar back by five
 # seconds. See PrivateTmp= below.
 Before=basic.target shutdown.target
 Conflicts=shutdown.target
@@ -35,12 +35,11 @@ After=systemd-journald.socket
 Type=simple
 ExecStart=/usr/bin/libretouch-displayd
 
-# The animation competes for the single core with everything else early boot
-# starts at the same moment -- udev coldplug, module loading, journald. At the
-# default weight it took over a second from exec to its first frame on the
-# device. Its own CPU use is small (well under a second for the whole splash),
-# so favouring it costs the rest of the boot next to nothing.
-Nice=-10
+# The services that start meanwhile keep the processor busy, and the animation
+# must not stop for them. A frame takes little time, and the threads that serve
+# the hardware still come first.
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=1
 
 # Output stays on the journal, which is what journalctl -u reads and where
 # the structured fields survive. The copy that outlives early boot is written
@@ -74,7 +73,7 @@ ProtectHome=true
 # "disconnected" rather than "true": the same private, empty /tmp, but backed
 # by its own tmpfs instead of a directory under the host's /tmp. That is what
 # drops the implicit After=systemd-tmpfiles-setup.service and tmp.mount, which
-# would otherwise make the animation wait for local-fs.target.
+# would otherwise make the progress bar wait for local-fs.target.
 PrivateTmp=disconnected
 PrivateNetwork=true
 ProtectKernelTunables=true

@@ -118,22 +118,6 @@ impl Grey4Frame {
             })
             .collect()
     }
-
-    /// Pack an 8-bit greyscale buffer, as produced by a GIF decoder, into 4bpp.
-    pub fn from_grey8(grey: &[u8]) -> Result<Self, FrameError> {
-        let want = DISPLAY_WIDTH as usize * DISPLAY_HEIGHT as usize;
-        if grey.len() != want {
-            return Err(FrameError::WrongLength {
-                got: grey.len(),
-                want,
-            });
-        }
-        let packed = grey
-            .chunks_exact(2)
-            .map(|pair| ((pair[0] >> 4) << 4) | (pair[1] >> 4))
-            .collect();
-        Ok(Self { packed })
-    }
 }
 
 /// A level at `percent` of its brightness. What can be read stays visible;
@@ -220,17 +204,5 @@ mod tests {
         let pixels = two.to_xrgb8888(20..21, 100);
         assert_eq!(pixels.len(), 128 * 4);
         assert_eq!(pixels[127 * 4..], [17, 17, 17, 0]);
-    }
-
-    #[test]
-    fn grey8_round_trips_through_packing() {
-        let grey: Vec<u8> = (0..DISPLAY_WIDTH * DISPLAY_HEIGHT)
-            .map(|index| u8::try_from(index % 256).expect("modulo 256 fits a u8"))
-            .collect();
-        let frame = Grey4Frame::from_grey8(&grey).unwrap();
-        assert_eq!(frame.as_wire().len(), GREY4_FRAME_BYTES);
-        // Pixels 0 and 1 are levels 0 and 1; both land in the top nibble
-        // of their respective halves, so the byte is 0x00.
-        assert_eq!(frame.as_wire()[0], 0x00);
     }
 }

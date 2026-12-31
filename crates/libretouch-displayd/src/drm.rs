@@ -50,6 +50,8 @@ pub struct Output {
     shown: Option<Grey4Frame>,
     /// Where the panel's contrast is set, if it can be.
     contrast: Option<PathBuf>,
+    /// The contrast at full brightness.
+    full_contrast: u32,
     /// When all rows were sent last.
     refreshed: Option<Instant>,
     /// In percent, and whether the panel has it.
@@ -189,6 +191,7 @@ impl Output {
             enabled: false,
             shown: None,
             contrast: contrast_file(path),
+            full_contrast: full_contrast(&command_line()),
             refreshed: None,
             brightness: 100,
             brightness_set: false,
@@ -283,7 +286,10 @@ impl Output {
             return Ok(());
         }
         if let Some(file) = &self.contrast {
-            std::fs::write(file, contrast(self.brightness).to_string())?;
+            std::fs::write(
+                file,
+                contrast(self.full_contrast, self.brightness).to_string(),
+            )?;
         }
         self.brightness_set = true;
         Ok(())
@@ -546,14 +552,31 @@ const BYTES_PER_PIXEL: usize = 4;
 /// something that was never sent. Even a still picture moves once a minute.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(50);
 
-/// The contrast at full brightness, which is also the driver's default.
-const FULL_CONTRAST: u32 = 127;
+fn command_line() -> String {
+    std::fs::read_to_string("/proc/cmdline").unwrap_or_default()
+}
+
+/// The contrast at full brightness. It depends on the type of the panel, which
+/// the bootloader puts on the kernel's command line.
+fn full_contrast(command_line: &str) -> u32 {
+    /// The driver's default.
+    const UNKNOWN: u32 = 0x7F;
+
+    let panel = command_line
+        .split_ascii_whitespace()
+        .find_map(|argument| argument.strip_prefix("oled_type="));
+    match panel {
+        Some("0") => 0x85,
+        Some("1") => 0x9C,
+        _ => UNKNOWN,
+    }
+}
 
 /// The contrast for a brightness in percent. Squared, because the light is in
 /// proportion to the contrast, but does not look like it.
-fn contrast(percent: u8) -> u32 {
+fn contrast(full: u32, percent: u8) -> u32 {
     let percent = u32::from(percent);
-    (FULL_CONTRAST * percent * percent).div_ceil(100 * 100)
+    (full * percent * percent).div_ceil(100 * 100)
 }
 
 /// The contrast control that belongs to the same device as a DRM card.
@@ -647,7 +670,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_contrast_follows_the_panel_and_the_brightness() {
+        assert_eq!(full_contrast("console=ttyO3 oled_type=0 quiet\n"), 0x85);
+        assert_eq!(full_contrast("oled_type=1\n"), 0x9C);
+        assert_eq!(full_contrast("console=ttyO3"), 0x7F);
+        assert_eq!(full_contrast("oled_type=7"), 0x7F);
+        assert_eq!(contrast(0x85, 100), 0x85);
+        assert_eq!(contrast(0x9C, 50), 0x27);
+        assert_eq!(contrast(0x85, 0), 0);
+    }
+
+    #[test]
     fn the_contrast_rises_with_the_brightness_and_never_reaches_zero() {
-        assert_eq!([1, 10, 50, 100].map(contrast), [1, 2, 32, 127]);
+        assert_eq!(
+            [1, 10, 50, 100].map(|percent| contrast(127, percent)),
+            [1, 2, 32, 127]
+        );
     }
 }

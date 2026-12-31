@@ -254,13 +254,10 @@ pub struct DisplayConfig {
     pub enabled: bool,
     pub reconnect_initial_milliseconds: u64,
     pub reconnect_max_seconds: u64,
-    /// How long to hold the startup splash before the first state frame.
+    /// How long to show a page with the version before the first state frame.
     ///
-    /// Every other view follows device state, and a device that boots into
-    /// standby renders a deliberately blank screen -- which looks exactly
-    /// like a display that never worked at all.  The splash is the one frame
-    /// drawn unconditionally, so a blank panel after boot means something is
-    /// actually wrong.  Zero disables it.
+    /// Zero disables it, which is the default: the display server shows the
+    /// version at boot, so there already is a sign that the panel works.
     pub splash_seconds: u64,
 }
 
@@ -270,7 +267,7 @@ impl Default for DisplayConfig {
             enabled: false,
             reconnect_initial_milliseconds: 250,
             reconnect_max_seconds: 30,
-            splash_seconds: 5,
+            splash_seconds: 0,
         }
     }
 }

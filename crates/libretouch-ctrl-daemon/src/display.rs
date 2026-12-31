@@ -1,23 +1,22 @@
 //! What the display shows: the views, and the worker that keeps the panel up
 //! to date. [`scene`] draws the views.
 
-mod font;
 mod scene;
-mod surface;
 
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use libretouch_ctrl_core::{
-    DeviceState, EffectError, Event, OperatingMode, PlaybackMirror, PlaybackStatus, WifiSetupView,
+    DeviceState, EffectError, Event, OperatingMode, PlaybackMirror, PlaybackStatus, Subsystem,
+    WifiSetupView,
 };
 use thiserror::Error;
 use tokio::sync::watch;
 
 use crate::config::DisplayConfig;
 use crate::coordinator::CoordinatorHandle;
+pub use libretouch_panel::Frame;
 use scene::Player;
-pub use surface::Frame;
 
 /// Where playback is in something with a length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,7 +125,13 @@ impl DisplayView {
             OperatingMode::Standby => return Self::Standby,
             _ => {}
         }
-        if let Some((subsystem, reason)) = state.degraded.iter().next() {
+        // Everything else plays without Bluetooth, which also takes longer to
+        // start than the rest.
+        let mut problems = state
+            .degraded
+            .iter()
+            .filter(|(subsystem, _)| **subsystem != Subsystem::Bluetooth);
+        if let Some((subsystem, reason)) = problems.next() {
             return Self::Degraded {
                 subsystem: format!("{subsystem:?}"),
                 detail: reason.detail.clone(),
@@ -214,6 +219,7 @@ pub fn spawn(
     config: &DisplayConfig,
     receiver: watch::Receiver<Option<DeviceState>>,
     coordinator: CoordinatorHandle,
+    started: impl Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     tracing::info!(
         splash_seconds = config.splash_seconds,
@@ -230,8 +236,14 @@ pub fn spawn(
         Duration::from_millis(config.reconnect_initial_milliseconds),
         Duration::from_secs(config.reconnect_max_seconds),
         Duration::from_secs(config.splash_seconds),
+        async {
+            let _ = tokio::time::timeout(START_LIMIT, started).await;
+        },
     ))
 }
+
+/// How long the progress bar may stay when something does not start.
+const START_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long before its time a frame is sent. It covers the moments in which
 /// this program or the connection is slow.
@@ -260,6 +272,50 @@ async fn animate(
     std::future::pending().await
 }
 
+/// Show a page with the version for a while.
+///
+/// Drawn before the state loop is entered, so it does not compete with a
+/// state frame and cannot be pre-empted by one arriving early.  Failure is
+/// logged and otherwise ignored: a broken splash must not stop the device
+/// from working.
+async fn show_splash(port: &mut dyn DisplayPort, player: &Player, splash: Duration) {
+    if splash.is_zero() {
+        return;
+    }
+    match port.show(player.frame(Instant::now()), None).await {
+        Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
+        // Warn, not error: on a device built without an OLED the display
+        // server exits at boot and every present fails for the life of the
+        // system.  That is a supported configuration -- one image serves
+        // display and display-less devices alike -- so it must not look
+        // like a fault in the journal.
+        Err(error) => tracing::warn!(
+            %error,
+            "splash could not be shown; either the display server is still \
+             starting or this device has no display"
+        ),
+    }
+    tokio::time::sleep(splash).await;
+    tracing::debug!("splash finished, following device state");
+}
+
+/// Whether nobody has asked for `view`, so that the progress bar may stay. A
+/// start passes through these modes on its way to standby.
+fn waits_for_start(state: &DeviceState, view: &DisplayView) -> bool {
+    match view {
+        DisplayView::Starting | DisplayView::Standby => true,
+        DisplayView::Active { .. } | DisplayView::Degraded { .. } => {
+            matches!(state.operating_mode, OperatingMode::EnteringStandby { .. })
+        }
+        _ => false,
+    }
+}
+
+/// Put the state on the panel.
+///
+/// Until `started`, the display server shows a progress bar. Standby would
+/// take it away, so it waits until then, but not what someone wants to see who
+/// presses a button.
 async fn run_worker(
     mut port: Box<dyn DisplayPort>,
     mut receiver: watch::Receiver<Option<DeviceState>>,
@@ -267,29 +323,10 @@ async fn run_worker(
     initial_backoff: Duration,
     max_backoff: Duration,
     splash: Duration,
+    started: impl Future<Output = ()>,
 ) {
     let mut player = Player::new(DisplayView::Splash, Instant::now());
-    // Drawn before the state loop is entered, so it does not compete with a
-    // state frame and cannot be pre-empted by one arriving early.  Failure is
-    // logged and otherwise ignored: a broken splash must not stop the device
-    // from working.
-    if !splash.is_zero() {
-        match port.show(player.frame(Instant::now()), None).await {
-            Ok(()) => tracing::info!(seconds = splash.as_secs(), "splash shown"),
-            // Warn, not error: on a device built without an OLED the display
-            // server exits at boot and every present fails for the life of the
-            // system.  That is a supported configuration -- one image serves
-            // display and display-less devices alike -- so it must not look
-            // like a fault in the journal.
-            Err(error) => tracing::warn!(
-                %error,
-                "splash could not be shown; either the display server is still \
-                 starting or this device has no display"
-            ),
-        }
-        tokio::time::sleep(splash).await;
-        tracing::debug!("splash finished, following device state");
-    }
+    show_splash(port.as_mut(), &player, splash).await;
 
     let mut backoff = initial_backoff;
     // Only the first failure of a run is worth a warning.  Without this a
@@ -299,8 +336,16 @@ async fn run_worker(
     // The state on the panel and since when, once there is one: only then does
     // it move.
     let mut shown: Option<(DeviceState, Instant)> = None;
+    tokio::pin!(started);
+    let mut starting = true;
+    // The state that waits for the start to finish.
+    let mut held = None;
     loop {
         let mut pending = tokio::select! {
+            () = &mut started, if starting => {
+                starting = false;
+                held.take()
+            }
             changed = receiver.changed() => {
                 if changed.is_err() {
                     return;
@@ -320,6 +365,11 @@ async fn run_worker(
             // supposed to look like a dead screen.  Logged so the two cases
             // can be told apart from the journal alone.
             tracing::debug!(revision, blank, ?view, "presenting");
+            if starting && waits_for_start(&state, &view) {
+                held = Some(state);
+                break;
+            }
+            starting = false;
             let now = Instant::now();
             port.set_brightness(brightness(&state, &view)).await;
             player.set_view(view, now);
@@ -390,9 +440,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use libretouch_ctrl_core::{
-        AdapterStatus, DegradedReason, PositionAnchor, Subsystem, TrackMetadata,
-    };
+    use libretouch_ctrl_core::{AdapterStatus, DegradedReason, PositionAnchor, TrackMetadata};
 
     use super::*;
     use crate::ports::NoopPorts;
@@ -422,6 +470,13 @@ mod tests {
         assert!(matches!(
             DisplayView::from_state(&state),
             DisplayView::Active { source, .. } if source == "Internet Radio"
+        ));
+        state
+            .degraded
+            .insert(Subsystem::Bluetooth, DegradedReason::unavailable("fault"));
+        assert!(matches!(
+            DisplayView::from_state(&state),
+            DisplayView::Active { .. }
         ));
         state
             .degraded
@@ -552,6 +607,7 @@ mod tests {
             Duration::from_millis(1),
             Duration::from_millis(2),
             Duration::from_millis(20),
+            std::future::ready(()),
         ));
 
         queue.enqueue(DeviceState {
@@ -578,6 +634,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standby_waits_for_the_start_but_not_for_a_button() {
+        for pressed in [false, true] {
+            let fake = FakeDisplay::default();
+            let observed = fake.clone();
+            let (queue, receiver) = DisplayQueue::new();
+            let (coordinator, coordinator_task) = crate::coordinator::spawn(
+                16,
+                libretouch_ctrl_core::Policy::default(),
+                Arc::new(NoopPorts),
+            );
+            let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+            let worker = tokio::spawn(run_worker(
+                Box::new(fake),
+                receiver,
+                coordinator.clone(),
+                Duration::from_millis(1),
+                Duration::from_millis(2),
+                Duration::ZERO,
+                async {
+                    let _ = finished.await;
+                },
+            ));
+            let show = async |revision, operating_mode| {
+                queue.enqueue(DeviceState {
+                    revision,
+                    operating_mode,
+                    ..DeviceState::default()
+                });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+
+            show(1, OperatingMode::Starting).await;
+            let operation = libretouch_ctrl_core::OperationId(1);
+            show(1, OperatingMode::EnteringStandby { operation }).await;
+            show(1, OperatingMode::Standby).await;
+            assert_eq!(*observed.blanks.lock().unwrap(), 0);
+            assert!(observed.frames.lock().unwrap().is_empty());
+            if pressed {
+                show(2, OperatingMode::Active).await;
+                assert_eq!(observed.frames.lock().unwrap().len(), 1);
+                show(3, OperatingMode::Standby).await;
+                assert_eq!(*observed.blanks.lock().unwrap(), 1);
+            }
+            finish.send(()).ok();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(*observed.blanks.lock().unwrap(), 1);
+
+            drop(queue);
+            worker.await.unwrap();
+            coordinator.shutdown().await.unwrap();
+            coordinator_task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn queue_coalesces_to_newest_revision_and_blanks_standby() {
         let fake = FakeDisplay::default();
         let observed = fake.clone();
@@ -596,6 +707,7 @@ mod tests {
             // No splash: these exercise the state loop, and a real splash
             // duration would only add dead time before the first frame.
             Duration::ZERO,
+            std::future::ready(()),
         ));
         for revision in 1..=3 {
             let state = DeviceState {
@@ -646,6 +758,7 @@ mod tests {
             // No splash: these exercise the state loop, and a real splash
             // duration would only add dead time before the first frame.
             Duration::ZERO,
+            std::future::ready(()),
         ));
         queue.enqueue(DeviceState {
             revision: 1,
@@ -692,6 +805,7 @@ mod tests {
             Duration::from_millis(1),
             Duration::from_millis(2),
             Duration::ZERO,
+            std::future::ready(()),
         ));
         let mut state = DeviceState {
             revision: 1,

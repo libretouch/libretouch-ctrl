@@ -12,8 +12,14 @@ const ROWS: usize = DISPLAY_HEIGHT as usize;
 pub struct Frame(Vec<u8>);
 
 impl Frame {
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
     }
 }
 
@@ -25,6 +31,7 @@ pub struct Surface {
 }
 
 impl Surface {
+    #[must_use]
     pub fn new(width: usize, height: usize) -> Self {
         Self {
             width,
@@ -32,10 +39,12 @@ impl Surface {
         }
     }
 
+    #[must_use]
     pub fn panel() -> Self {
         Self::new(COLUMNS, ROWS)
     }
 
+    #[must_use]
     pub fn width(&self) -> usize {
         self.width
     }
@@ -73,6 +82,7 @@ impl Surface {
     }
 
     /// The frame for the panel, moved by `shift` and dimmed if asked.
+    #[must_use]
     pub fn frame(&self, shift: (i32, i32), dimmed: bool) -> Frame {
         let level = |x: usize, y: usize| {
             let level = if shift == (0, 0) {

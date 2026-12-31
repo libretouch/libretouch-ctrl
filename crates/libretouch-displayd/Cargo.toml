@@ -11,10 +11,10 @@ name = "libretouch-displayd"
 path = "src/main.rs"
 
 [dependencies]
+libretouch-panel = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 drm = { workspace = true }
-gif = { workspace = true }
 rustix = { workspace = true }
 serde_bytes = { workspace = true }
 thiserror = { workspace = true }
