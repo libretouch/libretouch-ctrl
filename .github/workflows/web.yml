@@ -62,7 +62,7 @@ jobs:
               --mtime='@0' -C dist-demo -czf ../libretouch-demo.tar.gz .
           sha256sum "../$name" | tee "../$name.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: libretouch-web
           path: |
