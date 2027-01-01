@@ -5,6 +5,9 @@
 //! passkeys go through the serialized display state, and Bluetooth LEDs show
 //! pairing (blink) or a connected phone (solid). It also disconnects phones when
 //! the device goes to standby.
+//!
+//! With a controller that can do LE Audio it also announces the speaker over LE,
+//! which a phone needs to find and to come back to it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -24,7 +27,18 @@ use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant};
 use crate::config::BluetoothConfig;
 use crate::coordinator::CoordinatorHandle;
 
+const ADVERTISEMENT_PATH: &str = "/org/libretouch/BluetoothAdvertisement";
 const AGENT_PATH: &str = "/org/libretouch/BluetoothAgent";
+/// The Audio Stream Control Service. `BlueZ` lists it among the adapter's UUIDs
+/// once there is an LE Audio endpoint, which takes a controller that can do it.
+const ASCS_UUID: &str = "0000184e-0000-1000-8000-00805f9b34fb";
+/// The Common Audio Service.
+const CAS_UUID: &str = "00001853-0000-1000-8000-00805f9b34fb";
+/// The announcement of the Audio Stream Control Service, from the Basic Audio
+/// Profile: a general one, available for every context as a sink and none as a
+/// source, without metadata. A targeted one would ask phones to connect by
+/// themselves, also in standby.
+const ASCS_ANNOUNCEMENT: [u8; 6] = [0x00, 0xff, 0x0f, 0x00, 0x00, 0x00];
 const ADAPTER_PATH: &str = "/org/bluez/hci0";
 const ADAPTER_PATH_FILE: &str = "/run/libretouch-bluetooth/adapter-path";
 const BLUEZ_SERVICE: &str = "org.bluez";
@@ -45,12 +59,27 @@ trait AgentManager {
 
 #[zbus::proxy(interface = "org.bluez.Adapter1", default_service = "org.bluez")]
 trait Adapter {
+    #[zbus(property, name = "UUIDs")]
+    fn uuids(&self) -> zbus::Result<Vec<String>>;
     #[zbus(property)]
     fn set_alias(&self, alias: &str) -> zbus::Result<()>;
     #[zbus(property)]
     fn set_discoverable(&self, discoverable: bool) -> zbus::Result<()>;
     #[zbus(property)]
     fn set_pairable(&self, pairable: bool) -> zbus::Result<()>;
+}
+
+#[zbus::proxy(
+    interface = "org.bluez.LEAdvertisingManager1",
+    default_service = "org.bluez"
+)]
+trait AdvertisingManager {
+    fn register_advertisement(
+        &self,
+        advertisement: ObjectPath<'_>,
+        options: HashMap<&str, zbus::Variant<'_>>,
+    ) -> zbus::Result<()>;
+    fn unregister_advertisement(&self, advertisement: ObjectPath<'_>) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(interface = "org.bluez.Device1", default_service = "org.bluez")]
@@ -389,6 +418,144 @@ impl PairingAgent {
     }
 }
 
+/// What the speaker announces over LE. `BlueZ` reads it when it is registered.
+#[derive(Clone, Debug)]
+struct Advertisement {
+    /// Whether phones should show the speaker to pair with.
+    discoverable: Arc<AtomicBool>,
+}
+
+#[allow(clippy::unused_self)]
+#[interface(name = "org.bluez.LEAdvertisement1")]
+impl Advertisement {
+    #[zbus(property, name = "Type")]
+    fn kind(&self) -> String {
+        "peripheral".to_owned()
+    }
+
+    #[zbus(property, name = "ServiceUUIDs")]
+    fn service_uuids(&self) -> Vec<String> {
+        vec![ASCS_UUID.to_owned(), CAS_UUID.to_owned()]
+    }
+
+    #[zbus(property)]
+    fn service_data(&self) -> HashMap<String, OwnedVariant> {
+        let announcement = OwnedVariant::try_from(zbus::Variant::from(ASCS_ANNOUNCEMENT.to_vec()))
+            .expect("bytes hold no file descriptor");
+        HashMap::from([(ASCS_UUID.to_owned(), announcement)])
+    }
+
+    #[zbus(property)]
+    fn discoverable(&self) -> bool {
+        self.discoverable.load(Ordering::Acquire)
+    }
+
+    #[zbus(property)]
+    fn includes(&self) -> Vec<String> {
+        // A paired phone knows the name.
+        if self.discoverable() {
+            vec!["local-name".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Called when `BlueZ` drops the advertisement by itself.
+    fn release(&self) {}
+}
+
+/// Keeps the announcement as it should be.
+struct Advertiser {
+    manager: AdvertisingManagerProxy<'static>,
+    discoverable: Arc<AtomicBool>,
+    /// What the current announcement was made for, if there is one.
+    applied: Option<Announced>,
+}
+
+/// An announcement is made anew when one of these changes: it ends with a
+/// connection, and the kernel was seen not to take it up again by itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Announced {
+    discoverable: bool,
+    connected: bool,
+}
+
+impl Advertiser {
+    async fn new(connection: &Connection, adapter: &OwnedObjectPath) -> zbus::Result<Self> {
+        let discoverable = Arc::new(AtomicBool::new(false));
+        connection
+            .object_server()
+            .at(
+                ADVERTISEMENT_PATH,
+                Advertisement {
+                    discoverable: Arc::clone(&discoverable),
+                },
+            )
+            .await?;
+        Ok(Self {
+            manager: AdvertisingManagerProxy::builder(connection)
+                .path(adapter.clone())
+                .build()
+                .await?,
+            discoverable,
+            applied: None,
+        })
+    }
+
+    fn path() -> ObjectPath<'static> {
+        ObjectPath::try_from(ADVERTISEMENT_PATH).expect("static advertisement path is valid")
+    }
+
+    async fn stop(&mut self) {
+        if self.applied.take().is_some()
+            && let Err(error) = self.manager.unregister_advertisement(Self::path()).await
+        {
+            tracing::debug!(%error, "LE announcement was already gone");
+        }
+    }
+
+    /// Announce what fits the state of the adapter.
+    async fn follow(&mut self, adapter: &AdapterProxy<'_>, discoverable: bool, connected: bool) {
+        let le_audio = adapter
+            .uuids()
+            .await
+            .is_ok_and(|uuids| announces_le_audio(&uuids));
+        self.apply(le_audio.then_some(Announced {
+            discoverable,
+            connected,
+        }))
+        .await;
+    }
+
+    /// Announce as `wanted`, or not at all.
+    async fn apply(&mut self, wanted: Option<Announced>) {
+        if self.applied == wanted {
+            return;
+        }
+        self.stop().await;
+        let Some(wanted) = wanted else { return };
+        self.discoverable
+            .store(wanted.discoverable, Ordering::Release);
+        match self
+            .manager
+            .register_advertisement(Self::path(), HashMap::new())
+            .await
+        {
+            Ok(()) => {
+                tracing::debug!(?wanted, "announcing LE Audio");
+                self.applied = Some(wanted);
+            }
+            Err(error) => tracing::debug!(%error, "LE announcement not possible yet"),
+        }
+    }
+}
+
+fn announces_le_audio(uuids: &[String]) -> bool {
+    uuids
+        .iter()
+        .any(|uuid| uuid.eq_ignore_ascii_case(ASCS_UUID))
+}
+
 async fn run(manager: BluetoothManager) {
     let initial = Duration::from_millis(manager.inner.config.reconnect_initial_milliseconds);
     let maximum = Duration::from_secs(manager.inner.config.reconnect_max_seconds);
@@ -416,6 +583,23 @@ async fn run(manager: BluetoothManager) {
     }
 }
 
+async fn register_agent(
+    connection: &Connection,
+    agent: &PairingAgent,
+    path: &ObjectPath<'_>,
+) -> zbus::Result<AgentManagerProxy<'static>> {
+    connection
+        .object_server()
+        .at(AGENT_PATH, agent.clone())
+        .await?;
+    let agent_manager = AgentManagerProxy::new(connection).await?;
+    agent_manager
+        .register_agent(path.clone(), CAPABILITY)
+        .await?;
+    agent_manager.request_default_agent(path.clone()).await?;
+    Ok(agent_manager)
+}
+
 async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) -> zbus::Result<()> {
     let connection = Connection::system().await?;
     let agent = PairingAgent {
@@ -425,18 +609,8 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         display_duration: Duration::from_secs(manager.inner.config.passkey_display_seconds),
         manager: manager.clone(),
     };
-    connection
-        .object_server()
-        .at(AGENT_PATH, agent.clone())
-        .await?;
-    let agent_manager = AgentManagerProxy::new(&connection).await?;
     let agent_path = ObjectPath::try_from(AGENT_PATH).expect("static agent path is valid");
-    agent_manager
-        .register_agent(agent_path.clone(), CAPABILITY)
-        .await?;
-    agent_manager
-        .request_default_agent(agent_path.clone())
-        .await?;
+    let agent_manager = register_agent(&connection, &agent, &agent_path).await?;
     let object_manager = zbus::fdo::ObjectManagerProxy::builder(&connection)
         .destination(BLUEZ_SERVICE)
         .path("/")
@@ -456,6 +630,7 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .path(adapter_path.clone())
         .build()
         .await?;
+    let mut advertiser = Advertiser::new(&connection, &adapter_path).await?;
     let _ = coordinator
         .send(Event::AdapterStatus {
             subsystem: Subsystem::Bluetooth,
@@ -474,9 +649,26 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
     let mut applied_alias: Option<String> = None;
     let mut applied_led = None;
     let mut keepalive = 0_u8;
+    let mut paired = None;
     loop {
+        // Over LE, no service is authorized after pairing, which closes the
+        // window otherwise.
+        let now_paired = connected_devices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .paired()
+            .len();
+        if paired
+            .replace(now_paired)
+            .is_some_and(|before| now_paired > before)
+        {
+            agent.finish().await;
+        }
+
         let pairable = manager.pairing_open();
         if applied_pairable != Some(pairable) {
+            // The kernel refuses to change it at times while announcing.
+            advertiser.stop().await;
             match set_pairing_properties(&adapter, pairable).await {
                 Ok(()) => applied_pairable = Some(pairable),
                 Err(error) => {
@@ -497,13 +689,10 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .any();
-        let led = if pairable || manager.inner.confirming.load(Ordering::Acquire) {
-            LedState::Blinking
-        } else if connected {
-            LedState::Solid
-        } else {
-            LedState::Off
-        };
+        advertiser.follow(&adapter, pairable, connected).await;
+
+        let confirming = manager.inner.confirming.load(Ordering::Acquire);
+        let led = LedState::new(pairable || confirming, connected);
         if applied_led != Some(led) {
             if let Err(error) = leds.apply(led) {
                 tracing::warn!(%error, ?led, "could not update Bluetooth LED");
@@ -815,6 +1004,18 @@ enum LedState {
     Solid,
 }
 
+impl LedState {
+    fn new(waiting: bool, connected: bool) -> Self {
+        if waiting {
+            Self::Blinking
+        } else if connected {
+            Self::Solid
+        } else {
+            Self::Off
+        }
+    }
+}
+
 #[derive(Debug)]
 struct LedController {
     root: PathBuf,
@@ -1000,6 +1201,23 @@ mod tests {
         let adapter = adapter_path_from(None);
         assert_eq!(device_path(&adapter, &phone.address), path);
         assert_eq!(devices.paired(), [phone]);
+    }
+
+    #[test]
+    fn le_audio_is_announced_only_with_its_service() {
+        let uuid = |short: &str| format!("0000{short}-0000-1000-8000-00805F9B34FB");
+        assert!(announces_le_audio(&[uuid("110b"), uuid("184E")]));
+        assert!(!announces_le_audio(&[uuid("110b"), uuid("1800")]));
+    }
+
+    #[test]
+    fn the_name_is_announced_only_while_pairing() {
+        let advertisement = Advertisement {
+            discoverable: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(advertisement.includes().is_empty());
+        advertisement.discoverable.store(true, Ordering::Release);
+        assert_eq!(advertisement.includes(), ["local-name"]);
     }
 
     #[test]
