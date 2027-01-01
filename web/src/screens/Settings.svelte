@@ -194,7 +194,7 @@
 
 <style>
   h3 {
-    margin: 0;
+    margin: 1.25rem 0 0.25rem;
     font-size: 1rem;
   }
 

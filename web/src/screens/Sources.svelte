@@ -279,24 +279,25 @@
     {#if sources.length === 0}
       <p class="muted">No sources.</p>
     {/if}
-    <ul class="list">
+    <ul class="list sources">
       {#each sources as source (source.id)}
-        <li>
-          <Icon name={sourceIcon(source.icon)} />
-          <span class="grow ellipsis">{source.name}</span>
-          {#if !source.connected}
-            <span class="muted">{source.active ? 'connecting…' : 'not connected'}</span>
-          {:else if source.active}
-            <span class="muted">playing</span>
-          {/if}
-          {#if source.browsable || source.searchable}
-            <button onclick={() => enter(source)}>Browse</button>
-          {/if}
+        <li class={{ active: source.active }}>
           <button
-            class={{ primary: !source.active }}
-            disabled={source.active}
-            onclick={() => select(source)}
-          >{source.connected ? 'Select' : 'Connect'}</button>
+            class="source grow"
+            aria-current={source.active ? 'true' : undefined}
+            onclick={() => source.active || select(source)}
+          >
+            <Icon name={sourceIcon(source.icon)} />
+            <span class="name">
+              <span class="ellipsis">{source.name}</span>
+              {#if !source.connected}
+                <span class="state ellipsis">{source.active ? 'Connecting…' : 'Not connected'}</span>
+              {/if}
+            </span>
+          </button>
+          {#if source.browsable || source.searchable}
+            <button aria-label="Browse {source.name}" onclick={() => enter(source)}>Browse</button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -323,5 +324,49 @@
     display: flex;
     flex-direction: column;
     border-radius: 0;
+  }
+
+  /* The whole row is the button, out to the edges of the card. */
+  .sources {
+    margin: 0.5rem -0.5rem 0;
+  }
+
+  .sources li {
+    padding: 0 0.5rem 0 0;
+    border-bottom: none;
+    border-radius: var(--radius);
+  }
+
+  .sources li.active {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  .source {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    min-height: 3.5rem;
+    padding: 0.5rem;
+    border: none;
+    background: none;
+    text-align: left;
+  }
+
+  .active .source {
+    font-weight: 600;
+    cursor: default;
+  }
+
+  .name {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .state {
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: normal;
   }
 </style>
