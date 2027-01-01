@@ -64,16 +64,17 @@ the clock was set from the network.
 ## Wi-Fi
 
 Pressing Aux and volume down together opens Wi-Fi setup on devices with a
-display. It offers two ways, and Aux switches between them:
+display. A menu offers two ways; the volume keys select one and Aux starts it:
 
-- **Setup network:** the device opens a network of its own, with a password
+- **Any phone** (setup network): the device opens a network of its own, with a password
   generated for the session. Scan the QR code to join it. The phone then opens
   a page to choose the network on; a second QR code leads there too. This way
   comes first, as it works with every phone.
-- **Wi-Fi Easy Connect:** scan the QR code with an Android phone that is on the
+- **Android sharing** (Wi-Fi Easy Connect): scan the QR code with an Android phone that is on the
   network and supports this. The phone passes its access on.
 
-The power key ends the setup; it also ends by itself after ten minutes. A
+The power key leads back to the menu and then ends the setup; it also ends by
+itself after ten minutes. A
 device that can be reached already, for example over Ethernet, can join a
 network from the browser app.
 

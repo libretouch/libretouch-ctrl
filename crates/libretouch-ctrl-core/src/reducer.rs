@@ -452,7 +452,7 @@ fn handle_command(
             {
                 close_bluetooth_pairing(state, effects);
                 // The way that works with every phone comes first.
-                start_wifi_setup(state, WifiSetupMethod::Network, effects);
+                open_wifi_menu(state, WifiSetupMethod::Network, effects);
             }
         }
         command @ (Command::RequestConfirmation { .. }
@@ -668,9 +668,9 @@ fn dismiss_bluetooth_pairing_for_physical_command(
     true
 }
 
-/// While the Wi-Fi setup codes are shown, the source key switches between the
-/// two ways, and the power key ends it; neither does its usual action then.
-/// Every other key keeps working.
+/// In the Wi-Fi menu the volume keys select, the source key confirms and the
+/// power key leaves. Once a way is chosen, the power key leads back to the
+/// menu, and the source key does nothing. Every other key keeps working.
 fn steer_wifi_setup_for_physical_command(
     state: &mut DeviceState,
     command: &Command,
@@ -680,23 +680,37 @@ fn steer_wifi_setup_for_physical_command(
     if !matches!(origin, CommandOrigin::Keypad | CommandOrigin::Ir) {
         return false;
     }
-    let Some(session) = &state.wifi_setup else {
+    let Some(session) = &mut state.wifi_setup else {
         return false;
     };
-    match command {
-        Command::SelectSource(_) if matches!(origin, CommandOrigin::Keypad) => {
-            let method = match session.method {
-                WifiSetupMethod::EasyConnect => WifiSetupMethod::Network,
-                WifiSetupMethod::Network => WifiSetupMethod::EasyConnect,
+    let keypad = matches!(origin, CommandOrigin::Keypad);
+    match (command, &mut session.view) {
+        (Command::AdjustVolume(direction), WifiSetupView::Menu { selected }) if keypad => {
+            *selected = match direction {
+                VolumeDirection::Up => WifiSetupMethod::Network,
+                VolumeDirection::Down => WifiSetupMethod::EasyConnect,
             };
-            start_wifi_setup(state, method, effects);
             true
         }
-        Command::TogglePower | Command::CancelForeground => {
-            stop_wifi_setup(state, effects);
+        (Command::SelectSource(_), view) if keypad => {
+            if let WifiSetupView::Menu { selected } = view {
+                let method = *selected;
+                start_wifi_setup(state, Some(method), WifiSetupView::Starting, effects);
+            }
             true
         }
-        Command::BeginBluetoothPairing => {
+        (Command::TogglePower | Command::CancelForeground, view) => {
+            let done = matches!(
+                view,
+                WifiSetupView::Connecting | WifiSetupView::Connected { .. }
+            );
+            match session.method {
+                Some(method) if !done => open_wifi_menu(state, method, effects),
+                _ => stop_wifi_setup(state, effects),
+            }
+            true
+        }
+        (Command::BeginBluetoothPairing, _) => {
             stop_wifi_setup(state, effects);
             false
         }
@@ -704,12 +718,21 @@ fn steer_wifi_setup_for_physical_command(
     }
 }
 
-fn start_wifi_setup(state: &mut DeviceState, method: WifiSetupMethod, effects: &mut Vec<Effect>) {
+fn open_wifi_menu(state: &mut DeviceState, selected: WifiSetupMethod, effects: &mut Vec<Effect>) {
+    start_wifi_setup(state, None, WifiSetupView::Menu { selected }, effects);
+}
+
+fn start_wifi_setup(
+    state: &mut DeviceState,
+    method: Option<WifiSetupMethod>,
+    view: WifiSetupView,
+    effects: &mut Vec<Effect>,
+) {
     let operation = state.allocate_operation();
     state.wifi_setup = Some(WifiSetupSession {
         operation,
         method,
-        view: WifiSetupView::Starting,
+        view,
     });
     cancel_idle(state, effects);
     effects.push(Effect::StartWifiSetup { operation, method });

@@ -80,7 +80,7 @@ enum Request {
     },
     StartSetup {
         operation: OperationId,
-        method: WifiSetupMethod,
+        method: Option<WifiSetupMethod>,
     },
     StopSetup {
         operation: OperationId,
@@ -153,7 +153,11 @@ impl WifiHandle {
             .await
     }
 
-    pub async fn start_setup(&self, operation: OperationId, method: WifiSetupMethod) -> bool {
+    pub async fn start_setup(
+        &self,
+        operation: OperationId,
+        method: Option<WifiSetupMethod>,
+    ) -> bool {
         self.requests
             .send(Request::StartSetup { operation, method })
             .await
@@ -261,7 +265,8 @@ struct AccessPoint {
 #[derive(Debug)]
 struct Setup {
     operation: OperationId,
-    method: WifiSetupMethod,
+    /// `None` while the device shows its menu.
+    method: Option<WifiSetupMethod>,
     /// When setup ends by itself.
     ends: Instant,
     /// When to give up on the network a phone sent, or to stop showing that
@@ -621,7 +626,7 @@ impl<'a> Worker<'a> {
         }
     }
 
-    async fn start_setup(&mut self, operation: OperationId, method: WifiSetupMethod) {
+    async fn start_setup(&mut self, operation: OperationId, method: Option<WifiSetupMethod>) {
         self.end_setup().await;
         tracing::info!(?method, "Wi-Fi setup started");
         self.setup = Some(Setup {
@@ -637,7 +642,7 @@ impl<'a> Worker<'a> {
 
     /// Show the code of the current method, and be ready for it.
     async fn offer(&mut self) {
-        let Some(method) = self.setup.as_ref().map(|setup| setup.method) else {
+        let Some(method) = self.setup.as_ref().and_then(|setup| setup.method) else {
             return;
         };
         let result = match method {
@@ -696,7 +701,7 @@ impl<'a> Worker<'a> {
     /// Whether the radio is waiting for a phone's Easy Connect call.
     fn listening(&self) -> bool {
         self.setup.as_ref().is_some_and(|setup| {
-            setup.method == WifiSetupMethod::EasyConnect
+            setup.method == Some(WifiSetupMethod::EasyConnect)
                 && !setup.joining
                 && setup.retry_at.is_none()
         })
@@ -823,7 +828,7 @@ impl<'a> Worker<'a> {
         let Some(setup) = &mut self.setup else {
             return Ok(());
         };
-        if setup.method != WifiSetupMethod::EasyConnect {
+        if setup.method != Some(WifiSetupMethod::EasyConnect) {
             return Ok(());
         }
         if event.starts_with("DPP-CONF-RECEIVED") {
@@ -898,7 +903,8 @@ impl<'a> Worker<'a> {
         };
         tracing::info!("Wi-Fi setup ended");
         match setup.method {
-            WifiSetupMethod::EasyConnect => {
+            None => {}
+            Some(WifiSetupMethod::EasyConnect) => {
                 let _ = self.control.request("DPP_STOP_LISTEN").await;
                 let _ = self.control.request("DPP_BOOTSTRAP_REMOVE *").await;
                 let connected = matches!(
@@ -909,7 +915,7 @@ impl<'a> Worker<'a> {
                     let _ = self.control.request("RECONNECT").await;
                 }
             }
-            WifiSetupMethod::Network => {
+            Some(WifiSetupMethod::Network) => {
                 drop(setup.access_point);
                 self.remove_access_point().await;
             }

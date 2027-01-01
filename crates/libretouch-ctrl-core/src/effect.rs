@@ -71,7 +71,8 @@ pub enum Effect {
     /// Start setting up Wi-Fi by `method`, ending any other setup.
     StartWifiSetup {
         operation: OperationId,
-        method: WifiSetupMethod,
+        /// `None` for the menu, which only has to end after a while.
+        method: Option<WifiSetupMethod>,
     },
     StopWifiSetup {
         operation: OperationId,

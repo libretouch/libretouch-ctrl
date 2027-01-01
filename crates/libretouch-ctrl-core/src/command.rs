@@ -24,7 +24,7 @@ pub enum Command {
     /// Exchange what two slots have; either may be empty.
     SwapPresets(PresetSlot, PresetSlot),
     BeginBluetoothPairing,
-    /// Show the codes a phone sets up the Wi-Fi connection with.
+    /// Show the menu with the ways to set up the Wi-Fi connection.
     BeginWifiSetup,
     CancelForeground,
     /// Ask the person at the device to confirm a request, such as a client

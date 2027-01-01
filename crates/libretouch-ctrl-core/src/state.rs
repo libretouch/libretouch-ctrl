@@ -256,6 +256,10 @@ pub enum WifiSetupMethod {
 /// What the display shows while Wi-Fi is being set up.
 #[derive(Clone, Eq, PartialEq)]
 pub enum WifiSetupView {
+    /// The choice between the two ways.
+    Menu {
+        selected: WifiSetupMethod,
+    },
     Starting,
     /// The Easy Connect code.
     EasyConnect {
@@ -282,6 +286,7 @@ impl std::fmt::Debug for WifiSetupView {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The join code contains the password.
         formatter.write_str(match self {
+            Self::Menu { .. } => "Menu",
             Self::Starting => "Starting",
             Self::EasyConnect { .. } => "EasyConnect",
             Self::JoinNetwork { .. } => "JoinNetwork([REDACTED])",
@@ -296,7 +301,8 @@ impl std::fmt::Debug for WifiSetupView {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WifiSetupSession {
     pub operation: OperationId,
-    pub method: WifiSetupMethod,
+    /// `None` while the menu is shown.
+    pub method: Option<WifiSetupMethod>,
     pub view: WifiSetupView,
 }
 

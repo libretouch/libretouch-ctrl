@@ -279,7 +279,16 @@ async fn easy_connect_shows_the_code_and_then_the_network() {
         )
         .await
         .unwrap();
-    // The other way is one key away.
+    // The second entry of the menu.
+    rig.coordinator
+        .command(
+            libretouch_ctrl_core::Command::AdjustVolume(
+                libretouch_ctrl_core::VolumeDirection::Down,
+            ),
+            libretouch_ctrl_core::CommandOrigin::Keypad,
+        )
+        .await
+        .unwrap();
     rig.coordinator
         .command(
             libretouch_ctrl_core::Command::SelectSource("aux".into()),
