@@ -3,6 +3,7 @@
 //! own. wpa_supplicant does the radio work and keeps the networks;
 //! systemd-networkd does the addresses, for both `wlan0` and `setup0`.
 
+mod portal;
 mod supplicant;
 
 use std::io;
@@ -18,13 +19,15 @@ use tokio::time::Instant;
 
 use crate::config::WifiConfig;
 use crate::coordinator::CoordinatorHandle;
+use portal::Portal;
 use supplicant::{Connection, Security, field, hex, scan_results, unescape};
 
-/// The interface of the setup network; `setup0.network` gives it
-/// [`SETUP_URL`]'s address and a DHCP server.
+/// The interface of the setup network; `30-libretouch-setup.network` gives it
+/// [`portal::ADDRESS`] and a DHCP server.
 const SETUP_INTERFACE: &str = "setup0";
 const SETUP_SSID: &str = "libretouch-setup";
-const SETUP_URL: &str = "https://192.168.234.1";
+/// The sign-in page, for phones that do not open it by themselves.
+const SETUP_URL: &str = "http://192.0.2.1";
 const SETUP_FREQUENCY: u32 = 2412;
 /// Channel 6 in the 2.4 GHz band, as Easy Connect writes and as MHz.
 const LISTEN_CHANNEL: &str = "81/6";
@@ -77,7 +80,7 @@ enum Request {
     },
     StartSetup {
         operation: OperationId,
-        method: WifiSetupMethod,
+        method: Option<WifiSetupMethod>,
     },
     StopSetup {
         operation: OperationId,
@@ -150,7 +153,11 @@ impl WifiHandle {
             .await
     }
 
-    pub async fn start_setup(&self, operation: OperationId, method: WifiSetupMethod) -> bool {
+    pub async fn start_setup(
+        &self,
+        operation: OperationId,
+        method: Option<WifiSetupMethod>,
+    ) -> bool {
         self.requests
             .send(Request::StartSetup { operation, method })
             .await
@@ -180,9 +187,13 @@ pub fn spawn(config: WifiConfig) -> (WifiHandle, WifiTask) {
     let (requests, receiver) = mpsc::channel(8);
     let (publish, status) = watch::channel(WifiStatus::default());
     (
-        WifiHandle { requests, status },
+        WifiHandle {
+            requests: requests.clone(),
+            status: status.clone(),
+        },
         WifiTask {
             config,
+            own: requests.downgrade(),
             requests: receiver,
             status: publish,
         },
@@ -194,6 +205,8 @@ pub fn spawn(config: WifiConfig) -> (WifiHandle, WifiTask) {
 #[derive(Debug)]
 pub struct WifiTask {
     config: WifiConfig,
+    /// For the sign-in page. Weak, so that the worker ends with its callers.
+    own: mpsc::WeakSender<Request>,
     requests: mpsc::Receiver<Request>,
     status: watch::Sender<WifiStatus>,
 }
@@ -205,7 +218,7 @@ impl WifiTask {
 
     async fn run(mut self, coordinator: CoordinatorHandle) {
         loop {
-            match Worker::open(&self.config, &coordinator, &self.status).await {
+            match Worker::open(&self.config, &coordinator, &self.status, &self.own).await {
                 Ok(mut worker) => {
                     tracing::info!(interface = %self.config.interface, "Wi-Fi is available");
                     let result = worker.serve(&mut self.requests).await;
@@ -242,6 +255,8 @@ impl WifiTask {
 #[derive(Debug)]
 struct AccessPoint {
     events: Connection,
+    /// The sign-in page, open as long as the network.
+    _portal: Option<Portal>,
     join_code: String,
     /// Phones on the network.
     stations: usize,
@@ -250,7 +265,8 @@ struct AccessPoint {
 #[derive(Debug)]
 struct Setup {
     operation: OperationId,
-    method: WifiSetupMethod,
+    /// `None` while the device shows its menu.
+    method: Option<WifiSetupMethod>,
     /// When setup ends by itself.
     ends: Instant,
     /// When to give up on the network a phone sent, or to stop showing that
@@ -265,6 +281,7 @@ struct Worker<'a> {
     config: &'a WifiConfig,
     coordinator: &'a CoordinatorHandle,
     status: &'a watch::Sender<WifiStatus>,
+    own: &'a mpsc::WeakSender<Request>,
     control: Connection,
     events: Connection,
     setup: Option<Setup>,
@@ -283,6 +300,7 @@ impl<'a> Worker<'a> {
         config: &'a WifiConfig,
         coordinator: &'a CoordinatorHandle,
         status: &'a watch::Sender<WifiStatus>,
+        own: &'a mpsc::WeakSender<Request>,
     ) -> io::Result<Self> {
         let socket = config.control_dir.join(&config.interface);
         let control = Connection::open(&socket, &config.socket_dir)?;
@@ -296,6 +314,7 @@ impl<'a> Worker<'a> {
             config,
             coordinator,
             status,
+            own,
             control,
             events,
             setup: None,
@@ -607,7 +626,7 @@ impl<'a> Worker<'a> {
         }
     }
 
-    async fn start_setup(&mut self, operation: OperationId, method: WifiSetupMethod) {
+    async fn start_setup(&mut self, operation: OperationId, method: Option<WifiSetupMethod>) {
         self.end_setup().await;
         tracing::info!(?method, "Wi-Fi setup started");
         self.setup = Some(Setup {
@@ -623,7 +642,7 @@ impl<'a> Worker<'a> {
 
     /// Show the code of the current method, and be ready for it.
     async fn offer(&mut self) {
-        let Some(method) = self.setup.as_ref().map(|setup| setup.method) else {
+        let Some(method) = self.setup.as_ref().and_then(|setup| setup.method) else {
             return;
         };
         let result = match method {
@@ -682,7 +701,7 @@ impl<'a> Worker<'a> {
     /// Whether the radio is waiting for a phone's Easy Connect call.
     fn listening(&self) -> bool {
         self.setup.as_ref().is_some_and(|setup| {
-            setup.method == WifiSetupMethod::EasyConnect
+            setup.method == Some(WifiSetupMethod::EasyConnect)
                 && !setup.joining
                 && setup.retry_at.is_none()
         })
@@ -755,9 +774,16 @@ impl<'a> Worker<'a> {
         .await
         .map_err(|_| io::Error::other("the setup network did not start"))??;
         let join_code = format!("WIFI:T:WPA;S:{SETUP_SSID};P:{password};;");
+        let portal = self.own.upgrade().map(|requests| {
+            Portal::open(WifiHandle {
+                requests,
+                status: self.status.subscribe(),
+            })
+        });
         if let Some(setup) = &mut self.setup {
             setup.access_point = Some(AccessPoint {
                 events,
+                _portal: portal,
                 join_code: join_code.clone(),
                 stations: 0,
             });
@@ -802,7 +828,7 @@ impl<'a> Worker<'a> {
         let Some(setup) = &mut self.setup else {
             return Ok(());
         };
-        if setup.method != WifiSetupMethod::EasyConnect {
+        if setup.method != Some(WifiSetupMethod::EasyConnect) {
             return Ok(());
         }
         if event.starts_with("DPP-CONF-RECEIVED") {
@@ -877,7 +903,8 @@ impl<'a> Worker<'a> {
         };
         tracing::info!("Wi-Fi setup ended");
         match setup.method {
-            WifiSetupMethod::EasyConnect => {
+            None => {}
+            Some(WifiSetupMethod::EasyConnect) => {
                 let _ = self.control.request("DPP_STOP_LISTEN").await;
                 let _ = self.control.request("DPP_BOOTSTRAP_REMOVE *").await;
                 let connected = matches!(
@@ -888,7 +915,7 @@ impl<'a> Worker<'a> {
                     let _ = self.control.request("RECONNECT").await;
                 }
             }
-            WifiSetupMethod::Network => {
+            Some(WifiSetupMethod::Network) => {
                 drop(setup.access_point);
                 self.remove_access_point().await;
             }

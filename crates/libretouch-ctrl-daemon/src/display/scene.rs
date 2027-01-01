@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use libretouch_ctrl_core::{PlaybackStatus, WifiSetupView};
+use libretouch_ctrl_core::{PlaybackStatus, WifiSetupMethod, WifiSetupView};
 use qrcodegen::{QrCode, QrCodeEcc};
 
 use super::{DisplayView, Progress};
@@ -261,15 +261,58 @@ fn qr_page(text: &str) -> Option<Page> {
     Some(page)
 }
 
+/// The ways to set up Wi-Fi, the selected one on a bar.
+fn wifi_menu(selected: WifiSetupMethod) -> Page {
+    let mut page = Page::new().line(MEDIUM, "Wi-Fi setup", 16, NORMAL);
+    for (method, text, top) in [
+        (WifiSetupMethod::Network, "Any phone", 24),
+        (WifiSetupMethod::EasyConnect, "Android sharing", 46),
+    ] {
+        let level = if method == selected {
+            page.still.fill(MARGIN, top, INNER_WIDTH, 20, 4);
+            BRIGHT
+        } else {
+            DIM
+        };
+        page = page.line(MEDIUM, text, top + 15, level);
+    }
+    page.line(SMALL, "Volume: select", 78, DIM)
+        .line(SMALL, "AUX: start", 91, DIM)
+}
+
+/// What to do with the code that follows.
+fn steps_page(title: &str, steps: [&str; 3]) -> Page {
+    let mut page = Page::new().line(MEDIUM, title, 20, BRIGHT);
+    for (step, baseline) in steps.into_iter().zip([46, 64, 82]) {
+        page = page.line(MEDIUM, step, baseline, NORMAL);
+    }
+    page
+}
+
 fn wifi_scene(view: &WifiSetupView) -> Scene {
     let (text, hint) = match view {
-        WifiSetupView::EasyConnect { uri } => {
-            (uri, page("Wi-Fi", "Scan to connect", "AUX: other way"))
-        }
-        WifiSetupView::JoinNetwork { code } => {
-            (code, page("Step 1", "Scan to join", "AUX: other way"))
-        }
-        WifiSetupView::OpenApp { url } => (url, page("Step 2", "Scan to open", "Wi-Fi setup")),
+        WifiSetupView::Menu { selected } => return Scene::Page(wifi_menu(*selected)),
+        WifiSetupView::EasyConnect { uri } => (
+            uri,
+            steps_page(
+                "Android sharing",
+                ["Wi-Fi details,", "Add device,", "scan the code"],
+            ),
+        ),
+        WifiSetupView::JoinNetwork { code } => (
+            code,
+            steps_page(
+                "Step 1 of 2",
+                ["Scan the code", "with the camera", "to join"],
+            ),
+        ),
+        WifiSetupView::OpenApp { url } => (
+            url,
+            steps_page(
+                "Step 2 of 2",
+                ["No page yet?", "Scan the next", "code instead"],
+            ),
+        ),
         WifiSetupView::Connecting => return Scene::Page(page("Wi-Fi", "Connecting…", "")),
         WifiSetupView::Connected { ssid } => {
             return Scene::Page(page("Wi-Fi", ssid, "Connected"));
@@ -281,7 +324,7 @@ fn wifi_scene(view: &WifiSetupView) -> Scene {
     };
     match qr_page(text) {
         Some(code) => Scene::Code { hint, code },
-        None => Scene::Page(page("Wi-Fi", "Code too long", "AUX: other way")),
+        None => Scene::Page(page("Wi-Fi", "Code too long", "Power: back")),
     }
 }
 
@@ -545,6 +588,26 @@ mod tests {
     }
 
     #[test]
+    fn the_wifi_texts_fit_without_scrolling() {
+        for page in [
+            wifi_menu(WifiSetupMethod::Network),
+            wifi_menu(WifiSetupMethod::EasyConnect),
+        ] {
+            assert!(page.strips.is_empty());
+        }
+        for view in [
+            WifiSetupView::EasyConnect { uri: "x".into() },
+            WifiSetupView::JoinNetwork { code: "x".into() },
+            WifiSetupView::OpenApp { url: "x".into() },
+        ] {
+            let Scene::Code { hint, .. } = wifi_scene(&view) else {
+                panic!("no code for {view:?}");
+            };
+            assert!(hint.strips.is_empty(), "{view:?}");
+        }
+    }
+
+    #[test]
     fn no_text_reaches_the_edges() {
         let now = Instant::now();
         let views = [
@@ -563,6 +626,12 @@ mod tests {
                 subsystem: "Bluetooth".into(),
                 detail: "service unavailable for now".into(),
             },
+            DisplayView::WifiSetup(WifiSetupView::Menu {
+                selected: WifiSetupMethod::EasyConnect,
+            }),
+            DisplayView::WifiSetup(WifiSetupView::JoinNetwork { code: "x".into() }),
+            DisplayView::WifiSetup(WifiSetupView::OpenApp { url: "x".into() }),
+            DisplayView::WifiSetup(WifiSetupView::EasyConnect { uri: "x".into() }),
         ];
         for view in views {
             let player = Player::new(view, now);
@@ -754,7 +823,7 @@ mod tests {
         let uri = "DPP:C:81/6;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAC\
                    uXsrbJKkbVFzN2vzMCqGMZN6cYJ6dJ3nUqYV9k3l0rY=;;";
         let join = "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;";
-        let app = "https://192.168.234.1";
+        let app = "http://192.0.2.1";
         for (view, text) in [
             (WifiSetupView::EasyConnect { uri: uri.into() }, uri),
             (WifiSetupView::JoinNetwork { code: join.into() }, join),

@@ -618,14 +618,14 @@ async fn register(manager: &BluetoothManager, coordinator: CoordinatorHandle) ->
         .await?;
     // Seed the connected set once, then follow it by signal. See
     // `KnownDevices` for why this is not a poll.
-    let connected_devices = seed_connected(&object_manager).await;
+    let adapter_path = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
+    let connected_devices = seed_connected(&object_manager, &adapter_path).await;
     tokio::spawn(watch_connected(
         connection.clone(),
         Arc::clone(&connected_devices),
         coordinator.clone(),
     ));
 
-    let adapter_path = selected_adapter_path(Path::new(ADAPTER_PATH_FILE));
     let adapter = AdapterProxy::builder(&connection)
         .path(adapter_path.clone())
         .build()
@@ -772,8 +772,9 @@ async fn set_pairing_properties(adapter: &AdapterProxy<'_>, enabled: bool) -> zb
 /// before any signal arrives.
 async fn seed_connected(
     object_manager: &zbus::fdo::ObjectManagerProxy<'_>,
+    adapter: &OwnedObjectPath,
 ) -> Arc<Mutex<KnownDevices>> {
-    let connected = Arc::new(Mutex::new(KnownDevices::default()));
+    let connected = Arc::new(Mutex::new(KnownDevices::new(adapter)));
     match object_manager.get_managed_objects().await {
         Ok(objects) => {
             let mut devices = connected
@@ -915,6 +916,9 @@ fn to_owned_interfaces(
 /// without a bus.
 #[derive(Debug, Default)]
 struct KnownDevices {
+    /// The object path of the adapter in use. With a second one, such as the
+    /// onboard radio next to a stick, a phone can be paired with both.
+    adapter: String,
     devices: HashMap<String, KnownDevice>,
 }
 
@@ -934,6 +938,18 @@ fn property<T: TryFrom<OwnedVariant>>(
 }
 
 impl KnownDevices {
+    fn new(adapter: &OwnedObjectPath) -> Self {
+        Self {
+            adapter: adapter.as_str().into(),
+            devices: HashMap::new(),
+        }
+    }
+
+    fn is_ours(&self, path: &str) -> bool {
+        path.strip_prefix(&self.adapter)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+
     /// Whether any device is connected, for the LED.
     fn any(&self) -> bool {
         self.devices.values().any(|device| device.connected)
@@ -975,6 +991,9 @@ impl KnownDevices {
     /// `Connected` as `false` would drop a connected phone and turn the LED
     /// off underneath it.
     fn apply_properties(&mut self, path: &str, changed: &HashMap<String, OwnedVariant>) {
+        if !self.is_ours(path) {
+            return;
+        }
         let device = self.devices.entry(path.to_owned()).or_default();
         if let Some(address) = property(changed, "Address") {
             device.address = address;
@@ -1100,7 +1119,7 @@ mod tests {
 
     #[test]
     fn a_connected_device_is_tracked_and_a_disconnected_one_is_not() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         devices.add_object("/org/bluez/hci0/dev_AA", &device(true));
         assert!(devices.any());
 
@@ -1113,7 +1132,7 @@ mod tests {
 
     #[test]
     fn connecting_and_disconnecting_by_property_delta_is_followed() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let path = "/org/bluez/hci0/dev_AA";
 
         let mut delta = HashMap::new();
@@ -1132,7 +1151,7 @@ mod tests {
         // BlueZ emits these constantly while scanning. Treating an absent
         // key as false would drop a connected phone and blank the LED
         // underneath it.
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
 
@@ -1148,7 +1167,7 @@ mod tests {
 
     #[test]
     fn removing_the_device_interface_drops_it() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
 
@@ -1164,7 +1183,7 @@ mod tests {
 
     #[test]
     fn an_object_without_a_device_interface_is_ignored() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let mut interfaces = HashMap::new();
         interfaces.insert("org.bluez.Adapter1".to_owned(), HashMap::new());
         devices.add_object("/org/bluez/hci0", &interfaces);
@@ -1173,7 +1192,7 @@ mod tests {
 
     #[test]
     fn the_same_device_arriving_twice_is_counted_once() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let path = "/org/bluez/hci0/dev_AA";
         devices.add_object(path, &device(true));
         devices.add_object(path, &device(true));
@@ -1183,7 +1202,7 @@ mod tests {
 
     #[test]
     fn only_paired_devices_are_listed_and_followed_by_delta() {
-        let mut devices = KnownDevices::default();
+        let mut devices = KnownDevices::new(&adapter_path_from(None));
         let path = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
         devices.add_object(path, &device(true));
         assert!(devices.paired().is_empty(), "seen, but not paired");
@@ -1201,6 +1220,15 @@ mod tests {
         let adapter = adapter_path_from(None);
         assert_eq!(device_path(&adapter, &phone.address), path);
         assert_eq!(devices.paired(), [phone]);
+
+        // Also paired with the radio that is not in use, which then does not
+        // count: not twice in the list, and not as connected.
+        let other = path.replace("hci0", "hci1");
+        devices.add_object(&other, &device(true));
+        devices.apply_properties(&other, &delta);
+        assert_eq!(devices.paired().len(), 1);
+        devices.remove_object(path, &[DEVICE_INTERFACE.to_owned()]);
+        assert!(!devices.any());
     }
 
     #[test]

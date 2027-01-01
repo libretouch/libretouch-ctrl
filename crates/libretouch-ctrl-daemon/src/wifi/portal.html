@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Wi-Fi setup</title>
+<style>
+:root { --bg: #f4f4f5; --card: #fff; --text: #18181b; --muted: #6b7280; --line: #d4d4d8; --accent: #b45309; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111113; --card: #1c1c20; --text: #ececf1; --muted: #9a9aa5; --line: #33333a; --accent: #f0a04b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 28rem; padding: 1.5rem 1rem; background: var(--bg); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.4rem; margin: 0 0 0.5rem; }
+p { margin: 0 0 1rem; }
+.muted { color: var(--muted); }
+.error { color: #dc2626; }
+ul { list-style: none; margin: 0 0 1rem; padding: 0; background: var(--card); border-radius: 12px; overflow: hidden; }
+li + li { border-top: 1px solid var(--line); }
+button, input { font: inherit; color: inherit; border-radius: 10px; padding: 0.75rem 1rem; }
+li button { display: flex; justify-content: space-between; gap: 1rem; width: 100%; border: 0; border-radius: 0; background: none; text-align: left; }
+li button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+form { display: grid; gap: 1rem; }
+label { display: grid; gap: 0.25rem; }
+input { width: 100%; border: 1px solid var(--line); background: var(--card); }
+.plain { border: 1px solid var(--line); background: none; }
+.main { border: 0; background: var(--accent); color: #fff; font-weight: 600; }
+button:disabled { opacity: 0.5; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Connect the speaker to Wi-Fi</h1>
+<p id="text" class="muted" role="status">Looking for networks…</p>
+<ul id="list" hidden></ul>
+<button id="again" class="plain" hidden>Look again</button>
+<form id="form" hidden>
+  <label id="name">Network name<input id="ssid" maxlength="32" autocapitalize="off" autocomplete="off"></label>
+  <label id="secret">Password<input id="password" type="password" maxlength="63" autocomplete="off"></label>
+  <button class="main">Connect</button>
+  <button class="plain" type="button" id="back">Back</button>
+</form>
+<script>
+const $ = (id) => document.getElementById(id);
+const headers = { 'X-Requested-With': 'libretouch' };
+let chosen = null;
+
+function say(text, kind) {
+  $('text').textContent = text;
+  $('text').className = kind || 'muted';
+}
+
+function show(what) {
+  for (const id of ['list', 'again', 'form']) $(id).hidden = !what.includes(id);
+}
+
+function row(network, name, detail) {
+  const button = document.createElement('button');
+  for (const text of [name, detail]) {
+    const part = document.createElement('span');
+    part.textContent = text;
+    button.append(part);
+  }
+  button.lastChild.className = 'muted';
+  button.onclick = () => choose(network);
+  const item = document.createElement('li');
+  item.append(button);
+  return item;
+}
+
+async function look() {
+  show([]);
+  say('Looking for networks…');
+  let networks = [];
+  let problem = '';
+  try {
+    const answer = await fetch('/networks', { headers });
+    if (answer.ok) networks = await answer.json();
+    else problem = await answer.text();
+  } catch {
+    problem = 'The speaker does not answer. Is the phone still connected to it?';
+  }
+  const strength = (signal) => (signal > -60 ? 'strong' : signal > -75 ? 'medium' : 'weak');
+  $('list').replaceChildren(
+    ...networks.map((one) => row(one, one.ssid, strength(one.signal))),
+    row(null, 'Other network…', ''),
+  );
+  show(['list', 'again']);
+  if (problem) say(problem, 'error');
+  else say('Choose the network that the speaker should use.');
+}
+
+function choose(network) {
+  chosen = network;
+  $('ssid').value = network ? network.ssid : '';
+  $('password').value = '';
+  $('name').hidden = Boolean(network);
+  $('secret').hidden = Boolean(network && !network.password);
+  show(['form']);
+  say(network ? network.ssid : 'A network that does not show its name.');
+  (network ? $('password') : $('ssid')).focus();
+}
+
+$('back').onclick = look;
+$('again').onclick = look;
+$('form').onsubmit = async (event) => {
+  event.preventDefault();
+  const ssid = $('ssid').value;
+  const buttons = $('form').querySelectorAll('button');
+  for (const button of buttons) button.disabled = true;
+  say(`Connecting to ${ssid}… This can take half a minute.`);
+  try {
+    const body = JSON.stringify({ ssid, password: $('password').value, hidden: !chosen });
+    const answer = await fetch('/join', { method: 'POST', headers, body });
+    if (answer.ok) {
+      show([]);
+      say(`Done. The speaker is connected to ${ssid}. This setup network closes now, and your phone returns to its own.`, 'done');
+    } else {
+      say(await answer.text(), 'error');
+    }
+  } catch {
+    say('The connection to the speaker was lost. Its display shows whether it worked.', 'error');
+  }
+  for (const button of buttons) button.disabled = false;
+};
+
+look();
+</script>
+</body>
+</html>

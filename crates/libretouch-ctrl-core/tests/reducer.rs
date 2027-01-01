@@ -3,8 +3,8 @@ use std::time::Duration;
 use libretouch_ctrl_core::{
     AdapterStatus, AmplifierState, BataholaCommand, BluetoothDevice, Command, CommandOrigin,
     DegradedReason, DeviceState, DisplayState, Effect, EffectError, Event, OperatingMode,
-    OperationId, PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem, WakeCause,
-    WifiSetupMethod, WifiSetupView, reduce,
+    OperationId, PlaybackMirror, PlaybackStatus, Policy, Preset, PresetSlot, Subsystem,
+    VolumeDirection, WakeCause, WifiSetupMethod, WifiSetupView, reduce,
 };
 
 fn policy() -> Policy {
@@ -1432,46 +1432,74 @@ fn a_device_name_is_trimmed_validated_persisted_and_applied() {
 }
 
 fn method(state: &DeviceState) -> Option<WifiSetupMethod> {
-    state.wifi_setup.as_ref().map(|setup| setup.method)
+    state.wifi_setup.as_ref().and_then(|setup| setup.method)
+}
+
+/// What the menu has selected.
+fn selected(state: &DeviceState) -> Option<WifiSetupMethod> {
+    match state.wifi_setup.as_ref()?.view {
+        WifiSetupView::Menu { selected } => Some(selected),
+        _ => None,
+    }
 }
 
 #[test]
-fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
+fn wifi_setup_is_chosen_from_a_menu_with_the_keys_of_the_device() {
+    use WifiSetupMethod::{EasyConnect, Network};
     let begin = |state, origin| command(state, Command::BeginWifiSetup, origin);
+    let press = |state, key| command(state, key, CommandOrigin::Keypad);
+    let aux = || Command::SelectSource("aux".into());
     let idle = || active(PlaybackStatus::Stopped);
-    assert_eq!(method(&begin(idle(), CommandOrigin::Bus).state), None);
-    assert_eq!(method(&begin(idle(), CommandOrigin::Ir).state), None);
+    assert!(begin(idle(), CommandOrigin::Bus).state.wifi_setup.is_none());
+    assert!(begin(idle(), CommandOrigin::Ir).state.wifi_setup.is_none());
     let without_display = DeviceState {
         display: DisplayState::Unavailable,
         ..idle()
     };
-    assert_eq!(
-        method(&begin(without_display, CommandOrigin::Keypad).state),
-        None
-    );
-
-    let first = begin(idle(), CommandOrigin::Keypad).state;
-    assert_eq!(method(&first), Some(WifiSetupMethod::EasyConnect));
-    let old = first.wifi_setup.as_ref().unwrap().operation;
-
-    let aux = Command::SelectSource("aux".into());
-    let second = command(first, aux, CommandOrigin::Keypad);
-    assert_eq!(method(&second.state), Some(WifiSetupMethod::Network));
     assert!(
-        !second
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Batahola(_))),
-        "the source stays"
+        begin(without_display, CommandOrigin::Keypad)
+            .state
+            .wifi_setup
+            .is_none()
     );
 
-    // News from the way left behind changes nothing.
-    let late = Event::WifiSetupClosed { operation: old };
-    let state = reduce(second.state, late, policy()).state;
-    assert_eq!(method(&state), Some(WifiSetupMethod::Network));
+    let menu = begin(idle(), CommandOrigin::Keypad).state;
+    assert_eq!((selected(&menu), method(&menu)), (Some(Network), None));
+    let old = menu.wifi_setup.as_ref().unwrap().operation;
 
-    let ended = command(state, Command::TogglePower, CommandOrigin::Keypad);
-    assert_eq!(method(&ended.state), None);
+    // The volume keys select, and leave the volume alone.
+    let quieter = press(menu, Command::AdjustVolume(VolumeDirection::Down));
+    assert_eq!(selected(&quieter.state), Some(EasyConnect));
+    let louder = press(quieter.state, Command::AdjustVolume(VolumeDirection::Up));
+    assert_eq!(selected(&louder.state), Some(Network));
+    let again = press(louder.state, Command::AdjustVolume(VolumeDirection::Down));
+    let chosen = press(again.state, aux());
+    assert_eq!(method(&chosen.state), Some(EasyConnect));
+    assert!(
+        ![
+            &quieter.effects,
+            &louder.effects,
+            &again.effects,
+            &chosen.effects
+        ]
+        .into_iter()
+        .flatten()
+        .any(|effect| matches!(effect, Effect::Batahola(_))),
+        "neither the volume nor the source changes"
+    );
+
+    // The end of the menu's own session changes nothing any more.
+    let late = Event::WifiSetupClosed { operation: old };
+    let state = reduce(chosen.state, late, policy()).state;
+    // Nor does the source key, once a way is chosen.
+    let state = press(state, aux()).state;
+    assert_eq!(method(&state), Some(EasyConnect));
+
+    // The power key leads back to the menu, and then out of it.
+    let back = press(state, Command::TogglePower).state;
+    assert_eq!((selected(&back), method(&back)), (Some(EasyConnect), None));
+    let ended = press(back, Command::TogglePower);
+    assert!(ended.state.wifi_setup.is_none());
     assert_eq!(ended.state.operating_mode, OperatingMode::Active);
     assert!(
         ended
@@ -1479,6 +1507,27 @@ fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
             .iter()
             .any(|effect| matches!(effect, Effect::StopWifiSetup { .. }))
     );
+}
+
+#[test]
+fn the_power_key_closes_a_finished_wifi_setup() {
+    let state = command(
+        active(PlaybackStatus::Stopped),
+        Command::BeginWifiSetup,
+        CommandOrigin::Keypad,
+    )
+    .state;
+    let aux = Command::SelectSource("aux".into());
+    let state = command(state, aux, CommandOrigin::Keypad).state;
+    let connected = Event::WifiSetupChanged {
+        operation: state.wifi_setup.as_ref().unwrap().operation,
+        view: WifiSetupView::Connected {
+            ssid: "Home".into(),
+        },
+    };
+    let state = reduce(state, connected, policy()).state;
+    let state = command(state, Command::TogglePower, CommandOrigin::Keypad).state;
+    assert!(state.wifi_setup.is_none());
 }
 
 #[test]
@@ -1499,9 +1548,9 @@ fn a_client_can_be_confirmed_while_wifi_is_set_up() {
     let answered = command(state, aux, CommandOrigin::Keypad);
     assert!(answered.state.confirmation.is_none());
     assert_eq!(
-        method(&answered.state),
-        Some(WifiSetupMethod::EasyConnect),
-        "Aux answered the question instead of switching"
+        selected(&answered.state),
+        Some(WifiSetupMethod::Network),
+        "Aux answered the question instead of choosing"
     );
 }
 

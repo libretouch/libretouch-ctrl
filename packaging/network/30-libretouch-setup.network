@@ -1,5 +1,6 @@
-# The network the device opens for setting up Wi-Fi. It leads nowhere, so it
-# announces neither a gateway nor a DNS server.
+# The network the device opens for setting up Wi-Fi. It leads nowhere but to the
+# device, whose answers to every name make a phone open the sign-in page. The
+# address is not a private one, because Android may open no page for those.
 [Match]
 Name=setup0
 
@@ -7,13 +8,14 @@ Name=setup0
 RequiredForOnline=no
 
 [Network]
-Address=192.168.234.1/24
+Address=192.0.2.1/24
 DHCPServer=yes
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 
 [DHCPServer]
-EmitRouter=no
-EmitDNS=no
+EmitRouter=yes
+EmitDNS=yes
+DNS=192.0.2.1
 EmitNTP=no
 DefaultLeaseTimeSec=600

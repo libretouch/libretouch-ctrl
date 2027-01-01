@@ -26,8 +26,9 @@ Group=libretouch-ctrl
 # `video` is gone with the DRM code: the panel is reached over D-Bus now.
 SupplementaryGroups=batahola-control input libretouch-gpio libretouch-display libretouch-led libretouch-wifi
 NoNewPrivileges=true
-CapabilityBoundingSet=
-AmbientCapabilities=
+# Ports 53 and 80 on the setup network, for its sign-in page.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
