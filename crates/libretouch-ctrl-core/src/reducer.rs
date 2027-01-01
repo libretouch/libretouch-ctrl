@@ -451,7 +451,8 @@ fn handle_command(
                 )
             {
                 close_bluetooth_pairing(state, effects);
-                start_wifi_setup(state, WifiSetupMethod::EasyConnect, effects);
+                // The way that works with every phone comes first.
+                start_wifi_setup(state, WifiSetupMethod::Network, effects);
             }
         }
         command @ (Command::RequestConfirmation { .. }

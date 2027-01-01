@@ -66,11 +66,11 @@ the clock was set from the network.
 Pressing Aux and volume down together opens Wi-Fi setup on devices with a
 display. It offers two ways, and Aux switches between them:
 
-- **Wi-Fi Easy Connect:** scan the QR code with a phone that is on the network.
-  The phone passes its access on.
 - **Setup network:** the device opens a network of its own, with a password
   generated for the session. Scan the QR code to join it, then choose the
-  network in the browser app.
+  network in the browser app. It comes first, as it works with every phone.
+- **Wi-Fi Easy Connect:** scan the QR code with an Android phone that is on the
+  network and supports this. The phone passes its access on.
 
 The power key ends the setup; it also ends by itself after ten minutes. A
 device that can be reached already, for example over Ethernet, can join a

@@ -1451,12 +1451,12 @@ fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
     );
 
     let first = begin(idle(), CommandOrigin::Keypad).state;
-    assert_eq!(method(&first), Some(WifiSetupMethod::EasyConnect));
+    assert_eq!(method(&first), Some(WifiSetupMethod::Network));
     let old = first.wifi_setup.as_ref().unwrap().operation;
 
     let aux = Command::SelectSource("aux".into());
     let second = command(first, aux, CommandOrigin::Keypad);
-    assert_eq!(method(&second.state), Some(WifiSetupMethod::Network));
+    assert_eq!(method(&second.state), Some(WifiSetupMethod::EasyConnect));
     assert!(
         !second
             .effects
@@ -1468,7 +1468,7 @@ fn wifi_setup_is_started_switched_and_ended_with_the_keys_of_the_device() {
     // News from the way left behind changes nothing.
     let late = Event::WifiSetupClosed { operation: old };
     let state = reduce(second.state, late, policy()).state;
-    assert_eq!(method(&state), Some(WifiSetupMethod::Network));
+    assert_eq!(method(&state), Some(WifiSetupMethod::EasyConnect));
 
     let ended = command(state, Command::TogglePower, CommandOrigin::Keypad);
     assert_eq!(method(&ended.state), None);
@@ -1500,7 +1500,7 @@ fn a_client_can_be_confirmed_while_wifi_is_set_up() {
     assert!(answered.state.confirmation.is_none());
     assert_eq!(
         method(&answered.state),
-        Some(WifiSetupMethod::EasyConnect),
+        Some(WifiSetupMethod::Network),
         "Aux answered the question instead of switching"
     );
 }
