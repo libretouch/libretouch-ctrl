@@ -27,7 +27,7 @@ use supplicant::{Connection, Security, field, hex, scan_results, unescape};
 const SETUP_INTERFACE: &str = "setup0";
 const SETUP_SSID: &str = "libretouch-setup";
 /// The sign-in page, for phones that do not open it by themselves.
-const SETUP_URL: &str = "http://192.168.234.1";
+const SETUP_URL: &str = "http://192.0.2.1";
 const SETUP_FREQUENCY: u32 = 2412;
 /// Channel 6 in the 2.4 GHz band, as Easy Connect writes and as MHz.
 const LISTEN_CHANNEL: &str = "81/6";

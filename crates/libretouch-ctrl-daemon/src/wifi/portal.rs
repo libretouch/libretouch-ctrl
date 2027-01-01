@@ -23,8 +23,11 @@ use tokio::time::timeout;
 
 use super::{SETUP_INTERFACE, WifiHandle};
 
-/// The device's address on the setup network.
-pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 234, 1);
+/// The device's address on the setup network. Not a private one: Android may
+/// take a name that leads to a private address for a network without internet,
+/// and then opens no page. This one is reserved for documentation (RFC 5737),
+/// so that it hides no server.
+pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 const PAGE: &str = include_str!("portal.html");
 const CONNECTIONS: usize = 16;
@@ -121,6 +124,7 @@ fn name_answer(query: &[u8]) -> Option<Vec<u8>> {
         }
     }
     let kind = query.get(end..end + 4)?;
+    tracing::debug!(name = %String::from_utf8_lossy(&query[HEADER..end]).escape_default(), ?kind, "asked for a name");
     let is_address = kind == [0, 1, 0, 1];
     let mut answer = Vec::with_capacity(end + 20);
     answer.extend_from_slice(&header[..2]);
@@ -243,6 +247,12 @@ struct Choice {
 
 async fn respond(request: &Request, wifi: &WifiHandle) -> Vec<u8> {
     let own = ADDRESS.to_string();
+    tracing::debug!(
+        request.method,
+        request.host,
+        request.path,
+        "asked for a page"
+    );
     if request.host != own && request.host != format!("{own}:80") {
         // The phone's question whether there is internet, or any other page.
         return response(
@@ -317,7 +327,7 @@ mod tests {
     fn every_name_is_ours() {
         let answer = name_answer(&query([0, 1, 0, 1])).unwrap();
         assert_eq!(answer[..8], [0xab, 0xcd, 0x85, 0, 0, 1, 0, 1]);
-        assert!(answer.ends_with(&[0, 4, 192, 168, 234, 1]));
+        assert!(answer.ends_with(&[0, 4, 192, 0, 2, 1]));
         // No IPv6 address, but the name exists.
         let answer = name_answer(&query([0, 28, 0, 1])).unwrap();
         assert_eq!(answer[..8], [0xab, 0xcd, 0x85, 0, 0, 1, 0, 0]);
@@ -351,8 +361,8 @@ mod tests {
     async fn the_phones_check_leads_to_the_page() {
         let check = ask("GET /generate_204 HTTP/1.1\r\nHost: check.example\r\n\r\n").await;
         assert!(check.starts_with("HTTP/1.1 302 "), "{check}");
-        assert!(check.contains("\r\nLocation: http://192.168.234.1/\r\n"));
-        let page = ask("GET / HTTP/1.1\r\nhost: 192.168.234.1\r\n\r\n").await;
+        assert!(check.contains("\r\nLocation: http://192.0.2.1/\r\n"));
+        let page = ask("GET / HTTP/1.1\r\nhost: 192.0.2.1\r\n\r\n").await;
         assert!(page.starts_with("HTTP/1.1 200 ") && page.ends_with("</html>\n"));
     }
 
@@ -360,7 +370,7 @@ mod tests {
     async fn only_the_page_itself_can_join() {
         let join = |header: &str| {
             format!(
-                "POST /join HTTP/1.1\r\nHost: 192.168.234.1\r\n{header}\
+                "POST /join HTTP/1.1\r\nHost: 192.0.2.1\r\n{header}\
                  Content-Length: 15\r\n\r\n{{\"ssid\":\"Home\"}}"
             )
         };
