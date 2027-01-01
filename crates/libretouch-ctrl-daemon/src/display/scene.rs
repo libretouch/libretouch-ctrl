@@ -754,7 +754,7 @@ mod tests {
         let uri = "DPP:C:81/6;V:2;K:MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAC\
                    uXsrbJKkbVFzN2vzMCqGMZN6cYJ6dJ3nUqYV9k3l0rY=;;";
         let join = "WIFI:T:WPA;S:libretouch-setup;P:abcdefgh23;;";
-        let app = "https://192.168.234.1";
+        let app = "http://192.168.234.1";
         for (view, text) in [
             (WifiSetupView::EasyConnect { uri: uri.into() }, uri),
             (WifiSetupView::JoinNetwork { code: join.into() }, join),

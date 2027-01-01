@@ -67,8 +67,9 @@ Pressing Aux and volume down together opens Wi-Fi setup on devices with a
 display. It offers two ways, and Aux switches between them:
 
 - **Setup network:** the device opens a network of its own, with a password
-  generated for the session. Scan the QR code to join it, then choose the
-  network in the browser app. It comes first, as it works with every phone.
+  generated for the session. Scan the QR code to join it. The phone then opens
+  a page to choose the network on; a second QR code leads there too. This way
+  comes first, as it works with every phone.
 - **Wi-Fi Easy Connect:** scan the QR code with an Android phone that is on the
   network and supports this. The phone passes its access on.
 

@@ -209,7 +209,7 @@ does not poll.
   warns once whatever the names; apps pin the fingerprint instead.
 - `libretouch-http.socket` listens on `[::]:443` (`BindIPv6Only=both`) and
   hands the socket over (`sd_listen_fds`); the service has no capabilities.
-- Port 80 is not served.
+- Port 80 is not served, except for the sign-in page on the setup network.
 
 ## Discovery
 

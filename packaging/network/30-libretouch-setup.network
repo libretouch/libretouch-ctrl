@@ -1,5 +1,5 @@
-# The network the device opens for setting up Wi-Fi. It leads nowhere, so it
-# announces neither a gateway nor a DNS server.
+# The network the device opens for setting up Wi-Fi. It leads nowhere but to the
+# device, whose answers to every name make a phone open the sign-in page.
 [Match]
 Name=setup0
 
@@ -13,7 +13,8 @@ LinkLocalAddressing=no
 IPv6AcceptRA=no
 
 [DHCPServer]
-EmitRouter=no
-EmitDNS=no
+EmitRouter=yes
+EmitDNS=yes
+DNS=192.168.234.1
 EmitNTP=no
 DefaultLeaseTimeSec=600

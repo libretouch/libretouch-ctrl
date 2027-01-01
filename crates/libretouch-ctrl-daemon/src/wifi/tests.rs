@@ -279,6 +279,14 @@ async fn easy_connect_shows_the_code_and_then_the_network() {
         )
         .await
         .unwrap();
+    // The other way is one key away.
+    rig.coordinator
+        .command(
+            libretouch_ctrl_core::Command::SelectSource("aux".into()),
+            libretouch_ctrl_core::CommandOrigin::Keypad,
+        )
+        .await
+        .unwrap();
     rig.shown(|view| matches!(view, WifiSetupView::EasyConnect { .. }))
         .await;
 
