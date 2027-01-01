@@ -82,7 +82,7 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: libretouch-web
       - name: Release
